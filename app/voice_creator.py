@@ -1,0 +1,356 @@
+"""Onglet « Créer une voix » : enregistre le son d'une application puis en fait un modèle."""
+
+import json
+import re
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+import soundfile as sf
+import torch
+from PySide6.QtCore import QFileInfo, QProcess, QProcessEnvironment, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFileIconProvider, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+)
+
+import capture
+import engine as eng
+
+RECORDINGS_DIR = eng.ROOT / "training" / "recordings"
+TRAINER = eng.ROOT / "training" / "train_voice.py"
+QUALITIES = [("Rapide (pour essayer)", 1500), ("Normale", 4000), ("Poussée (plus long)", 8000)]
+RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}
+
+
+def clean_name(text):
+    """Nom utilisable comme dossier Windows, ou chaîne vide. Sans accents : faiss ne sait pas les ouvrir."""
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text).strip(" .")[:40].strip(" .")
+    return "" if name.lower() in RESERVED else name
+
+
+def duration(seconds):
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min {s:02d} s"
+
+
+def recorded_seconds(name):
+    total = 0.0
+    if name:
+        for f in (RECORDINGS_DIR / name).glob("*.*"):
+            try:
+                total += sf.info(str(f)).duration
+            except Exception:
+                pass
+    return total
+
+
+class VoiceCreator(QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self.windows = []
+        self.recorder = None
+        self.proc = None
+        self._buf = b""
+        self._error = ""
+        self._finished_name = ""
+        self._cancelled = False
+        self.build()
+        self.refresh_windows()
+        self.update_state()
+        self.timer = QTimer(self, interval=80, timeout=self.tick)
+
+    # ================================================================ UI
+    def build(self):
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(12)
+        main = self.main
+
+        rc, rl = main.card("1. Enregistrer la voix")
+        g = QGridLayout()
+        g.setColumnStretch(1, 1)
+        g.addWidget(QLabel("Nom de la voix"), 0, 0)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("ex : MaVoix")
+        self.name.textChanged.connect(self.update_state)
+        g.addWidget(self.name, 0, 1, 1, 2)
+        g.addWidget(QLabel("Application"), 1, 0)
+        self.app_cb = QComboBox()
+        self.app_cb.setMinimumContentsLength(20)
+        self.app_cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        g.addWidget(self.app_cb, 1, 1)
+        self.refresh_btn = QPushButton("↻")
+        self.refresh_btn.setToolTip("Actualiser la liste des fenêtres")
+        self.refresh_btn.clicked.connect(self.refresh_windows)
+        g.addWidget(self.refresh_btn, 1, 2)
+        g.addWidget(QLabel("Niveau"), 2, 0)
+        self.level = QProgressBar()
+        self.level.setRange(-60, 0)
+        self.level.setValue(-60)
+        self.level.setTextVisible(False)
+        self.level.setFixedHeight(12)
+        g.addWidget(self.level, 2, 1, 1, 2)
+        rl.addLayout(g)
+        row = QHBoxLayout()
+        self.rec_btn = QPushButton("⏺  Enregistrer")
+        self.rec_btn.clicked.connect(self.toggle_record)
+        row.addWidget(self.rec_btn, 1)
+        self.dir_btn = QPushButton("📂 Enregistrements")
+        self.dir_btn.clicked.connect(self.open_recordings)
+        row.addWidget(self.dir_btn)
+        rl.addLayout(row)
+        self.rec_info = main.sub("")
+        rl.addWidget(self.rec_info)
+        rl.addWidget(main.sub("Dans un navigateur, tous les onglets sont captés : garde un seul onglet avec du son. "
+                              "Il faut une seule personne qui parle, sans musique. Vise 10 min ou plus, "
+                              "en une ou plusieurs prises."))
+        lay.addWidget(rc)
+
+        tc, tl = main.card("2. Créer le modèle")
+        q = QHBoxLayout()
+        q.addWidget(QLabel("Qualité"))
+        self.quality = QComboBox()
+        self.quality.addItems([n for n, _ in QUALITIES])
+        self.quality.setCurrentIndex(1)
+        q.addWidget(self.quality, 1)
+        tl.addLayout(q)
+        self.consent = QCheckBox("C'est ma voix, ou la personne est d'accord")
+        self.consent.toggled.connect(self.update_state)
+        tl.addWidget(self.consent)
+        row2 = QHBoxLayout()
+        self.train_btn = QPushButton("✨  Créer la voix")
+        self.train_btn.setObjectName("boost")
+        self.train_btn.clicked.connect(self.start_training)
+        row2.addWidget(self.train_btn, 1)
+        self.stop_btn = QPushButton("Arrêter et garder")
+        self.stop_btn.setToolTip("Termine maintenant et garde la voix obtenue jusqu'ici")
+        self.stop_btn.clicked.connect(self.stop_training)
+        row2.addWidget(self.stop_btn)
+        self.cancel_btn = QPushButton("Annuler")
+        self.cancel_btn.clicked.connect(self.cancel_training)
+        row2.addWidget(self.cancel_btn)
+        tl.addLayout(row2)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        tl.addWidget(self.bar)
+        self.train_info = main.sub("")
+        tl.addWidget(self.train_info)
+        lay.addWidget(tc)
+        lay.addStretch()
+
+    @property
+    def training(self):
+        return self.proc is not None
+
+    @property
+    def recording(self):
+        return self.recorder is not None
+
+    def update_state(self, *_):
+        name = clean_name(self.name.text())
+        secs = recorded_seconds(name) if not self.recording else 0
+        free = not self.recording and not self.training
+        self.name.setEnabled(free)
+        self.app_cb.setEnabled(not self.recording)
+        self.refresh_btn.setEnabled(not self.recording)
+        self.rec_btn.setEnabled(self.recording or (bool(name) and not self.training))
+        self.rec_btn.setText("■  Arrêter l'enregistrement" if self.recording else "⏺  Enregistrer")
+        self.quality.setEnabled(free)
+        self.consent.setEnabled(free)
+        self.train_btn.setEnabled(free and secs > 0 and self.consent.isChecked())
+        self.stop_btn.setVisible(self.training)
+        self.cancel_btn.setVisible(self.training)
+        self.bar.setVisible(self.training)
+        if not self.recording:
+            self.level.setValue(-60)
+            if not name:
+                self.rec_info.setText("Donne un nom à la voix pour commencer.")
+            elif secs:
+                self.rec_info.setText(f"Déjà enregistré pour « {name} » : {duration(secs)}.")
+            else:
+                self.rec_info.setText("Lance la vidéo ou l'appel, puis clique sur Enregistrer.")
+
+    def refresh_windows(self):
+        cur = self.app_cb.currentData()
+        self.windows = capture.list_windows()
+        icons = QFileIconProvider()
+        self.app_cb.clear()
+        for w in self.windows:
+            self.app_cb.addItem(icons.icon(QFileInfo(w.exe)), f"[{w.app}] {w.title}", (w.pid, w.title))
+        i = next((i for i, w in enumerate(self.windows) if (w.pid, w.title) == cur), -1)
+        if i < 0 and cur:       # le titre d'un onglet change souvent : même application
+            i = next((i for i, w in enumerate(self.windows) if w.pid == cur[0]), -1)
+        if i >= 0:
+            self.app_cb.setCurrentIndex(i)
+
+    def open_recordings(self):
+        d = RECORDINGS_DIR / clean_name(self.name.text())
+        d.mkdir(parents=True, exist_ok=True)
+        self.main.open_dir(d)
+
+    # ==================================================== enregistrement
+    def toggle_record(self):
+        if self.recording:
+            self.stop_record()
+            return
+        name, i = clean_name(self.name.text()), self.app_cb.currentIndex()
+        if not name or i < 0:
+            return
+        d = RECORDINGS_DIR / name
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / time.strftime("prise_%Y%m%d_%H%M%S.wav")
+        rec = capture.AppRecorder(self.windows[i].pid, str(path))
+        try:
+            rec.start()
+        except Exception as e:
+            path.unlink(missing_ok=True)
+            self.main.show_error(f"Impossible d'enregistrer cette application : {e}")
+            return
+        self.recorder = rec
+        self.timer.start()
+        self.update_state()
+
+    def stop_record(self):
+        rec, self.recorder = self.recorder, None
+        self.timer.stop()
+        rec.stop()
+        if rec.voice_seconds < 0.5:         # prise vide : on ne garde pas un fichier muet
+            Path(rec.path).unlink(missing_ok=True)
+        self.update_state()
+        if rec.error:
+            self.main.show_error(f"L'enregistrement s'est arrêté : {rec.error}")
+        elif rec.voice_seconds < 0.5:
+            self.rec_info.setText("Aucun son reçu de cette application, prise non gardée. "
+                                  "Vérifie qu'elle joue bien du son.")
+
+    def tick(self):
+        r = self.recorder
+        if r is None:
+            return
+        if r.error:
+            self.stop_record()
+            return
+        self.level.setValue(int(max(-60, min(0, r.level_db))))
+        txt = f"🔴 {duration(r.seconds)} enregistrées, dont {duration(r.voice_seconds)} avec du son."
+        if r.seconds > 4 and r.voice_seconds < 0.5 or r.seconds == 0:
+            txt += " Aucun son reçu pour l'instant."
+        self.rec_info.setText(txt)
+
+    # ====================================================== entraînement
+    def start_training(self):
+        name = clean_name(self.name.text())
+        main = self.main
+        if not name or self.training or main.busy():
+            return
+        if any(m.name.lower() == name.lower() for m in main.models):
+            if QMessageBox.question(self, "VoxShift", f"La voix « {name} » existe déjà. La remplacer ?") \
+                    != QMessageBox.Yes:
+                return
+        if main.engine.running:
+            main.engine.stop()
+            main.set_running(False)
+        main.engine.rvc = None              # libère la mémoire de la carte graphique
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        self._buf, self._error, self._finished_name, self._cancelled = b"", "", "", False
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONIOENCODING", "utf-8")
+        env.insert("PYTHONWARNINGS", "ignore")
+        p = QProcess(self)
+        p.setProcessEnvironment(env)
+        p.setProcessChannelMode(QProcess.MergedChannels)
+        p.setWorkingDirectory(str(eng.ROOT))
+        p.readyReadStandardOutput.connect(self.read_output)
+        p.finished.connect(self.training_finished)
+        p.errorOccurred.connect(self.training_failed_to_start)
+        self.proc = p
+        self.bar.setRange(0, 0)
+        self.train_info.setText("Démarrage…")
+        self.update_state()
+        main.update_training(True)
+        p.start(str(Path(sys.executable).with_name("python.exe")),
+                [str(TRAINER), "--audio", str(RECORDINGS_DIR / name), "--name", name,
+                 "--steps", str(QUALITIES[self.quality.currentIndex()][1])])
+
+    def read_output(self):
+        self._buf += bytes(self.proc.readAllStandardOutput())
+        *lines, self._buf = self._buf.split(b"\n")
+        for raw in lines:
+            line = raw.decode("utf-8", "replace").rstrip()
+            if not line.startswith("@{"):
+                if line:
+                    print("[création]", line)
+                continue
+            m = json.loads(line[1:])
+            if m["stage"] == "error":
+                self._error = m["text"]
+            elif m["stage"] == "done":
+                self._finished_name = m["name"]
+            else:
+                self.bar.setRange(0, m["total"])
+                self.bar.setValue(m["done"])
+                txt = m["text"]
+                if m["total"]:
+                    txt += f" : {100 * m['done'] // m['total']} %"
+                if m.get("eta") is not None:
+                    txt += f", encore {duration(m['eta'])} environ"
+                self.train_info.setText(txt + ("" if m["stage"] == "train" else "…"))
+
+    def stop_training(self):
+        if self.training:
+            self.proc.write(b"stop\n")
+            self.stop_btn.setEnabled(False)
+            self.train_info.setText("Arrêt en cours, la voix va être sauvegardée…")
+
+    def cancel_training(self):
+        if self.training and QMessageBox.question(
+                self, "VoxShift", "Annuler la création ? Les enregistrements sont gardés, "
+                                  "mais l'entraînement en cours est perdu.") == QMessageBox.Yes:
+            self.kill()
+
+    def kill(self):
+        if self.training:
+            self._cancelled = True
+            self.proc.kill()
+
+    def training_failed_to_start(self, err):
+        if err == QProcess.FailedToStart:
+            self._error = "Impossible de lancer Python pour l'entraînement."
+            self.training_finished()
+
+    def training_finished(self, *_):
+        if self.proc is None:
+            return
+        self.read_output()
+        self.proc.deleteLater()
+        self.proc = None
+        self.stop_btn.setEnabled(True)
+        self.update_state()
+        self.main.update_training(False)
+        if self._cancelled:
+            self.train_info.setText("Création annulée.")
+        elif self._finished_name:
+            self.train_info.setText(f"✓ « {self._finished_name} » est dans ta liste de voix.")
+            self.main.voice_created(self._finished_name)
+        else:
+            self.train_info.setText("La création a échoué.")
+            self.main.show_error(self._error or "La création de la voix a échoué (détails dans voxshift.log).")
+
+    # ========================================================= fermeture
+    def can_close(self):
+        if self.training and QMessageBox.question(
+                self, "VoxShift", "Une voix est en cours de création. Quitter et perdre l'entraînement ?") \
+                != QMessageBox.Yes:
+            return False
+        if self.recording:
+            self.stop_record()
+        if self.training:
+            self.proc.blockSignals(True)
+            self.proc.kill()
+            self.proc.waitForFinished(3000)
+        return True
