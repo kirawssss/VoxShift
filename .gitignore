@@ -2,6 +2,7 @@
 .venv/
 .update/
 /dist/
+/VoxShift.exe
 __pycache__/
 /config.json
 *.log

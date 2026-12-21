@@ -58,7 +58,7 @@ Clique sur **↻ Actualiser** dans l'appli pour les voir apparaître.
 
 ## 3. Utilisation
 
-1. Lance **VoxShift** depuis l'icône du Bureau. Si ça plante, utilise `start.bat` pour voir l'erreur
+1. Lance **VoxShift** depuis l'icône du Bureau (ou `VoxShift.exe` dans son dossier). Si ça plante, utilise `start.bat` pour voir l'erreur
    (ou lis `voxshift.log`).
 2. **Micro** : ton vrai micro. **Sortie** : `CABLE Input (VB-Audio Virtual Cable)` (sélectionnée toute seule si elle existe).
    **Casque** : ton casque, si tu veux t'entendre.

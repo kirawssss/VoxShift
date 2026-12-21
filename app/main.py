@@ -74,6 +74,7 @@ if __name__ == "__main__" and not SELFTEST:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine as eng  # noqa: E402
+import shell  # noqa: E402
 import updater  # noqa: E402
 from version import VERSION  # noqa: E402
 from voice_creator import VoiceCreator  # noqa: E402
@@ -1134,6 +1135,13 @@ def main():
         _server.newConnection.connect(bring_front)
     if _splash:
         _splash.close()
+    try:
+        shell.brand_window(int(w.winId()))
+        if shell.EXE.exists() and not w.cfg.get("exe_shortcut"):
+            shell.update_shortcuts()
+            w.cfg["exe_shortcut"] = True
+    except Exception:
+        traceback.print_exc()               # purement visuel : ne doit jamais empêcher l'ouverture
     bring_front()
     w.start_updates()
     sys.excepthook = sys.__excepthook__
