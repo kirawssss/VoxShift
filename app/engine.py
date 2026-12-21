@@ -175,11 +175,26 @@ class VoiceEngine:
         self._snd_lock = threading.Lock()
         self._snd_cache = {}
         self._rec = None
+        self.lock_raw = True
+        self.eco = False
+        self.sleeping = False
+        self.quiet_s = 0.
+        self.protect = True
+        self.scope = np.zeros(96)
+        self.clip_count = self.drop_count = 0
+        self.sound_pitch = 0
+        self.sound_echo = False
+        self.spare = None
         self._ema = 0.0
         self.in_level_db = -90.0           # niveau du micro après gain (pour le vumètre)
 
     # ---------------------------------------------- réglages en direct
     def set_effect(self, on):
+        if on and not self.effect_on and hasattr(self, "sola_buffer"):
+            with self._gpu:
+                self.sola_buffer.zero_()
+                self.effect_on = True
+            return
         self.effect_on = on
 
     def set_pitch(self, v):
@@ -276,6 +291,25 @@ class VoiceEngine:
             self.aec.stop()
             self.aec = None
         self.aec_error = ""
+        self._rec = None
+        self._raw_take = []
+        self._ema = self.quiet_s = 0.
+        self.sleeping = False
+        self.stop_sounds()
+        self._mon_buf = np.zeros(0,dtype="float32")
+
+    def preload(self, model, preset):
+        s = copy.copy(self.s)
+        s.model = model
+        for key in ("pitch","formant","index_rate"):
+            if key in preset:
+                setattr(s,key,preset[key])
+        self.spare = None
+        if not self.rvc or self.s.model == model:
+            raise RuntimeError("Démarre la voix et choisis une seconde voix.")
+        if self.config.device.type == "cuda" and torch.cuda.mem_get_info()[0] < 900*1024**2:
+            raise RuntimeError("Moins de 900 Mo de mémoire graphique libre.")
+        self.spare = (model, self._load_rvc(s,self.rvc))
 
     def switch_model(self, model: VoiceModel, preset=None):
         """Change de voix sans couper le flux (environ 1 s de silence)."""
@@ -289,7 +323,14 @@ class VoiceEngine:
             s.index_rate = 0.0
         self.switching = True
         try:
-            new = self._load_rvc(s, self.rvc)        # chargement pendant que l'ancienne voix tourne
+            if self.spare and self.spare[0] == model:
+                new = self.spare[1]
+                new.change_key(s.pitch)
+                new.change_formant(s.formant)
+                new.change_index_rate(s.index_rate)
+                self.spare = (self.s.model,self.rvc)
+            else:
+                new = self._load_rvc(s, self.rvc)
             with self._gpu:                          # le flux sort du silence pendant la préparation
                 self.rvc = new
                 self.s = s
@@ -304,10 +345,11 @@ class VoiceEngine:
             self.switching = False
 
     # ------------------------------------------- préparation des buffers
-    def _setup_buffers(self):
+    def _setup_buffers(self, offline_rate=None):
         s, dev = self.s, self.config.device
-        din = sd.query_devices(s.input_device)
-        dout = sd.query_devices(s.output_device)
+        din = (dict(default_samplerate=offline_rate, max_input_channels=1)
+               if offline_rate else sd.query_devices(s.input_device))
+        dout = dict(max_output_channels=1) if offline_rate else sd.query_devices(s.output_device)
         self.samplerate = int(din["default_samplerate"])
         self.in_ch = min(2, din["max_input_channels"])
         self.out_ch = min(2, dout["max_output_channels"])
@@ -409,9 +451,16 @@ class VoiceEngine:
     def play_sound(self, path):
         if not self.running:
             return False
-        key = str(path)
+        key = (str(path), self.sound_pitch, self.sound_echo)
         if key not in self._snd_cache:
-            y, _ = librosa.load(key, sr=self.samplerate, mono=True)
+            y, _ = librosa.load(key[0], sr=self.samplerate, mono=True)
+            if self.sound_pitch:
+                y = librosa.effects.pitch_shift(y,sr=self.samplerate,n_steps=self.sound_pitch)
+            if self.sound_echo:
+                delay = int(self.samplerate*.18)
+                y = np.pad(y,(0,delay)) + .35*np.pad(y,(delay,0))
+            if len(self._snd_cache) >= 24:
+                self._snd_cache.pop(next(iter(self._snd_cache)))
             peak = np.max(np.abs(y)) + 1e-9
             self._snd_cache[key] = (y / max(peak, 1.0)).astype("float32")
         with self._snd_lock:
@@ -441,6 +490,7 @@ class VoiceEngine:
         if not self.running:
             return False
         self._rec_target = int(seconds * self.samplerate)
+        self._raw_take = []
         self._rec = []
         return True
 
@@ -460,12 +510,16 @@ class VoiceEngine:
 
     # ------------------------------------------------------ boucle audio
     def _callback(self, indata, outdata, frames, times, status):
+        if status:
+            self.drop_count += 1
         if not self._gpu.acquire(blocking=False):
             outdata[:] = 0                       # changement de voix en cours
             return
         t0 = time.perf_counter()
         try:
             self._process(indata, outdata)
+            if not np.isfinite(outdata).all():
+                raise RuntimeError("Signal audio invalide, sortie coupée.")
         except Exception:
             outdata[:] = 0
             self.on_error(traceback.format_exc())
@@ -483,12 +537,33 @@ class VoiceEngine:
         indata = indata[:, 0].copy() if indata.shape[1] == 1 else indata.mean(axis=1, dtype=np.float32)
         if mix and self.aec is not None:
             indata = self.aec.process(indata)
+        if mix:
+            self.scope = np.abs(indata[::max(1,len(indata)//96)][:96]).copy()
+            if np.max(np.abs(indata)) > .995:
+                self.clip_count += 1
         if s.input_gain_db:
             # gain + limiteur doux (tanh) : monte les sons faibles sans saturer les cris
             indata = np.tanh(indata * np.float32(10 ** (s.input_gain_db / 20))).astype("float32")
         if mix:
             peak = float(np.max(np.abs(indata))) if indata.size else 0.0
             self.in_level_db = 20 * np.log10(peak + 1e-6)
+        if mix and self._rec is not None:
+            self._raw_take.append(indata.copy())
+        if mix and self.eco and vc and self._rec is None:
+            self.quiet_s = self.quiet_s+s.block_time if peak < 10**(min(-50,s.threshold)/20) else 0
+            if self.quiet_s > .65:
+                if not self.sleeping:
+                    for buf in (self.input_wav,self.input_wav_res,self.input_wav_denoise,
+                                self.sola_buffer,self.nr_buffer,self.output_buffer,self.rvc.cache_pitch,self.rvc.cache_pitchf):
+                        buf.zero_()
+                    self.rms_buffer.fill(0)
+                self.sleeping = True
+                effects = self._mix_sounds(len(indata)) if self._sounds else None
+                outdata[:] = 0 if effects is None else effects[:,None]
+                if effects is not None and self.monitor_stream and s.sound_to_monitor:
+                    self._monitor_push(effects)
+                return
+        self.sleeping = False
         if s.threshold > -60:
             indata = soft_gate(indata, self.rms_buffer, self.zc, s.threshold)
         else:
@@ -515,6 +590,7 @@ class VoiceEngine:
 
         base = self.input_wav_denoise if s.noise_in else self.input_wav
         if vc:
+            self.rvc.protect = self.protect
             infer_wav = self.rvc.infer(self.input_wav_res, self.block_frame_16k, self.skip_head,
                                        self.return_length, s.f0method)
             if self.resampler2 is not None:
@@ -545,6 +621,11 @@ class VoiceEngine:
         self.sola_buffer[:] = infer_wav[self.block_frame:self.block_frame + self.sola_buffer_frame]
 
         voice = infer_wav[:self.block_frame].cpu().numpy()
+        if self.protect:
+            voice = np.clip(voice, -.98, .98)
+        if mix and not vc and self.lock_raw:
+            voice = np.zeros_like(voice)
+            self.sola_buffer.zero_()
         if not mix:
             outdata[:] = voice[:, None]
             return
@@ -564,7 +645,8 @@ class VoiceEngine:
         if self._rec is not None:
             self._rec.append(voice.copy())
             if sum(c.shape[0] for c in self._rec) >= self._rec_target:
-                audio = np.concatenate(self._rec)
+                self.raw_test = np.concatenate(self._raw_take)[:self._rec_target]
+                audio = np.concatenate(self._rec)[:self._rec_target]
                 self._rec = None
                 self.on_test_done(audio, self.samplerate)
 

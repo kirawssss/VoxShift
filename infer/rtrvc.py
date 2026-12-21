@@ -248,6 +248,12 @@ class RVC:
             if hasattr(self, "index") and self.index_rate != 0:
                 npy = feats[0][skip_head // 2 :].cpu().numpy().astype("float32")
                 score, ix = self.index.search(npy, k=8)
+                blend = self.index_rate
+                if getattr(self,"protect",False) and len(npy)>1:
+                    # Moins de substitution des caractéristiques sur les attaques rapides.
+                    delta = np.sqrt(np.mean(np.diff(npy,axis=0,prepend=npy[:1])**2,axis=1))
+                    strength = np.clip(delta/(np.median(delta)+1e-5)-1,0,1)
+                    blend = torch.from_numpy((blend*(1-.45*strength))[:,None]).to(self.device)
                 if (ix >= 0).all():
                     weight = np.square(1 / np.maximum(score, 1e-8))
                     weight /= weight.sum(axis=1, keepdims=True)
@@ -258,8 +264,8 @@ class RVC:
                         npy = npy.astype("float16")
                     feats[0][skip_head // 2 :] = (
                         torch.from_numpy(npy).unsqueeze(0).to(self.device)
-                        * self.index_rate
-                        + (1 - self.index_rate) * feats[0][skip_head // 2 :]
+                        * blend
+                        + (1 - blend) * feats[0][skip_head // 2 :]
                     )
                 else:
                     printt(
@@ -351,6 +357,7 @@ class RVC:
                 infered_audio[:, : return_length * upp_res]
             )
         t5 = ttime()
+        self.timings = tuple(round((b-a)*1000,1) for a,b in zip((t1,t2,t3,t4),(t2,t3,t4,t5)))
         if report_status:
             printt(
                 i18n("Temps : features=%.3fs, index=%.3fs, pitch=%.3fs, modèle=%.3fs"),

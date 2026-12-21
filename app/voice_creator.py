@@ -132,7 +132,15 @@ class VoiceCreator(QWidget):
         self.quality.currentIndexChanged.connect(self.update_state)
         q.addWidget(self.quality, 1)
         tl.addLayout(q)
+        self.smart = QCheckBox("Validation tous les 500 pas · meilleur modèle et arrêt anticipé")
+        self.smart.setChecked(True)
+        self.clean = QCheckBox("Réduire le bruit de fond avant analyse")
+        self.cache = QCheckBox("Réutiliser les analyses HuBERT et RMVPE sur ce PC")
+        self.cache.setChecked(True)
+        for option in (self.smart,self.clean,self.cache):
+            tl.addWidget(option)
         self.consent = QCheckBox("C'est ma voix, ou la personne est d'accord")
+        self.name.textChanged.connect(lambda _:self.consent.setChecked(False))
         self.consent.toggled.connect(self.update_state)
         tl.addWidget(self.consent)
         row2 = QHBoxLayout()
@@ -178,6 +186,8 @@ class VoiceCreator(QWidget):
         self.rec_btn.setEnabled(self.recording or (bool(name) and not self.training))
         self.rec_btn.setText("■  Arrêter l'enregistrement" if self.recording else "⏺  Enregistrer")
         self.quality.setEnabled(free)
+        for option in (self.smart,self.clean,self.cache):
+            option.setEnabled(free)
         self.consent.setEnabled(free)
         done, goal = saved_steps(name), QUALITIES[self.quality.currentIndex()][1]
         ready = free and secs > 0 and self.consent.isChecked()
@@ -279,7 +289,7 @@ class VoiceCreator(QWidget):
     def start_training(self, fresh=False):
         name = clean_name(self.name.text())
         main = self.main
-        if not name or self.training or main.busy():
+        if not name or self.training or self.recording or main.busy() or not self.consent.isChecked():
             return
         resume = not fresh and saved_steps(name) > 0
         if fresh:
@@ -294,10 +304,12 @@ class VoiceCreator(QWidget):
         if main.engine.running:
             main.engine.stop()
             main.set_running(False)
+        main.engine.spare = None
         main.engine.rvc = None              # libère la mémoire de la carte graphique
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         self._buf, self._error, self._finished_name = b"", "", ""
+        self.manual_stop = False
         self._cancelled = self._paused = False
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")
@@ -316,7 +328,10 @@ class VoiceCreator(QWidget):
         main.update_training(True)
         p.start(str(Path(sys.executable).with_name("python.exe")),
                 [str(TRAINER), "--audio", str(RECORDINGS_DIR / name), "--name", name,
-                 "--steps", str(QUALITIES[self.quality.currentIndex()][1])] + (["--fresh"] if fresh else []))
+                 "--steps", str(QUALITIES[self.quality.currentIndex()][1])] + (["--fresh"] if fresh else [])
+                + (["--smart"] if self.smart.isChecked() else [])
+                + (["--clean"] if self.clean.isChecked() else [])
+                + ([] if self.cache.isChecked() else ["--no-cache"]))
 
     def read_output(self):
         self._buf += bytes(self.proc.readAllStandardOutput())
@@ -345,6 +360,7 @@ class VoiceCreator(QWidget):
                 self.train_info.setText(txt + ("" if m["stage"] == "train" else "…"))
 
     def stop_training(self):
+        self.manual_stop = True
         if self.training:
             self.proc.write(b"stop\n")
             self.stop_btn.setEnabled(False)
@@ -375,12 +391,16 @@ class VoiceCreator(QWidget):
         self.stop_btn.setEnabled(True)
         self.update_state()
         self.main.update_training(False)
+        if not self._finished_name or self.manual_stop:
+            self.chain=False
         if self._cancelled:
             self.train_info.setText("Création annulée. " + self.train_info.text())
         elif self._paused:
             pass                                # update_state affiche déjà où on en est
         elif self._finished_name:
             self.main.voice_created(self._finished_name)
+            if getattr(self,"chain",False) and not getattr(self,"manual_stop",False):
+                QTimer.singleShot(500,lambda:self.main.studio.next_job() if self.chain else None)
             self.update_state()                 # la voix est maintenant dans la liste
             self.train_info.setText(f"✓ « {self._finished_name} » est dans ta liste de voix.")
         else:

@@ -79,6 +79,8 @@ import engine as eng  # noqa: E402
 import shell  # noqa: E402
 import updater  # noqa: E402
 from version import VERSION  # noqa: E402
+from studio import Studio
+from visuals import STYLE
 from voice_creator import VoiceCreator  # noqa: E402
 
 try:
@@ -182,9 +184,9 @@ class Overlay(QWidget):
         elif not self.running:
             col, txt = QColor("#6b7280"), "VOIX : ARRÊTÉE"
         elif self.on:
-            col, txt = QColor("#22c55e"), self.voice[:16]
+            col, txt = QColor("#22c55e"), self.voice[:12]
         else:
-            col, txt = QColor("#ef4444"), "VRAIE VOIX"
+            col, txt = QColor("#ef4444"), "MUET" if getattr(self,"lock_raw",True) else "VRAIE VOIX"
         p.setPen(Qt.NoPen)
         p.setBrush(QBrush(col))
         p.drawEllipse(16, 16, 14, 14)
@@ -197,7 +199,7 @@ class Overlay(QWidget):
             p.setPen(QColor("#9ca3af"))
             p.setFont(QFont("Segoe UI", 9))
             p.drawText(0, 0, self.width() - 16, self.height(), Qt.AlignVCenter | Qt.AlignRight,
-                       f"~{self.ms} ms")
+                       f"{getattr(self, 'load', 0):.0%}  ·  ~{self.ms} ms")
 
 
 # ----------------------------------------------------- tâches en arrière-plan
@@ -234,7 +236,8 @@ class Main(QWidget):
         self.setWindowTitle("VoxShift — voice changer IA")
         if ICON_PATH.exists():
             self.setWindowIcon(QIcon(str(ICON_PATH)))
-        self.resize(1200, 740)
+        self.resize(1220, 800)
+        self.setMinimumSize(960, 640)
         self.bridge = Bridge()
         self.bridge.stats.connect(self.on_stats)
         self.bridge.error.connect(self.on_error)
@@ -262,6 +265,7 @@ class Main(QWidget):
         self.apply_cfg()
         self.register_hotkeys()
         self.update_overlay()
+        self.studio.ready()
         self.level_timer = QTimer(self, interval=60, timeout=self.update_level)
         self.level_timer.start()
 
@@ -316,8 +320,10 @@ class Main(QWidget):
 
         def changed(x):
             v.setText(fmt(x * scale))
-            cb(x * scale)
             if not self._loading_preset:
+                cb(x * scale)
+                if hasattr(self.studio,"wave"):
+                    self.studio.wave.update()
                 self.store_preset()
         s.valueChanged.connect(changed)
         self._loading_preset = True
@@ -329,71 +335,27 @@ class Main(QWidget):
         return s
 
     def build(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 14)
-        root.setSpacing(12)
-
-        head = QHBoxLayout()
-        t = QLabel("Vox<span style='color:%s'>Shift</span>" % ACCENT2)
-        t.setObjectName("title")
-        t.setTextFormat(Qt.RichText)
-        head.addWidget(t)
-        head.addWidget(self.sub("v" + VERSION))
-        head.addStretch()
+        self.studio = Studio(self)
         self.upd_btn = QPushButton()
-        self.upd_btn.setObjectName("fx")
-        self.upd_btn.setProperty("on", "true")
-        self.upd_btn.setVisible(False)
+        self.upd_btn.hide()
         self.upd_btn.clicked.connect(self.install_update)
-        head.addWidget(self.upd_btn)
-        graph = " · CUDA Graphs ON" if self.engine.config.cuda_graph else ""
-        head.addWidget(self.sub("● " + eng.gpu_name() + graph))
-        root.addLayout(head)
-
-        body = QHBoxLayout()
-        body.setSpacing(14)
-        root.addLayout(body, 1)
-
-        # ---------------- voix
-        vc, vl = self.card("Voix")
         self.voice_list = QListWidget()
         self.voice_list.currentRowChanged.connect(self.on_voice_changed)
-        vl.addWidget(self.voice_list, 1)
         self.voice_info = self.sub("")
-        vl.addWidget(self.voice_info)
-        rowb = QHBoxLayout()
-        b1 = QPushButton("↻ Actualiser")
-        b1.clicked.connect(self.refresh_models)
-        b2 = QPushButton("📂 Dossier")
-        b2.clicked.connect(lambda: self.open_dir(eng.MODELS_DIR))
-        rowb.addWidget(b1)
-        rowb.addWidget(b2)
-        vl.addLayout(rowb)
-        vc.setFixedWidth(260)
-        body.addWidget(vc)
-
-        # ---------------- onglets
-        self.tabs = QTabWidget()
-        body.addWidget(self.tabs, 1)
-        self.tabs.addTab(self.build_tab_voice(), "🎙  Voix && audio")
-        self.tabs.addTab(self.build_tab_sounds(), "🔊  Soundboard")
-        self.tabs.addTab(self.build_tab_perf(), "⚡  Latence")
+        self.status = self.sub("Prêt.")
         self.creator = VoiceCreator(self)
-        self.tabs.addTab(self.creator, "✨  Créer une voix")
-
-        # ---------------- contrôle
-        cc, cl = self.card("Contrôle")
+        audio = self.build_tab_voice()
+        sounds = self.build_tab_sounds()
+        perf = self.build_tab_perf()
+        cc, cl = self.card("Contrôles en jeu")
         self.start_btn = QPushButton("▶  DÉMARRER")
         self.start_btn.setObjectName("start")
         self.start_btn.clicked.connect(self.start_stop)
-        cl.addWidget(self.start_btn)
         self.fx_btn = QPushButton()
         self.fx_btn.setObjectName("fx")
         self.fx_btn.clicked.connect(self.toggle_effect)
-        cl.addWidget(self.fx_btn)
-        self.test_btn = QPushButton("🎧  Test : parle 5 s")
+        self.test_btn = QPushButton("Test A/B · 5 s")
         self.test_btn.clicked.connect(self.run_test)
-        cl.addWidget(self.test_btn)
 
         cl.addWidget(self.sub("Raccourcis (marchent en jeu)"))
         hk = QGridLayout()
@@ -421,14 +383,8 @@ class Main(QWidget):
         cl.addStretch()
         self.lat_big = QLabel("—")
         self.lat_big.setStyleSheet(f"font-size: 22px; font-weight: 800; color: {ACCENT2};")
-        cl.addWidget(self.lat_big)
-        self.lat_lbl = self.sub("Latence estimée (démarre pour mesurer)")
-        cl.addWidget(self.lat_lbl)
-        cc.setFixedWidth(250)
-        body.addWidget(cc)
-
-        self.status = self.sub("Prêt.")
-        root.addWidget(self.status)
+        self.lat_lbl = self.sub("Latence estimée")
+        self.studio.build(audio,sounds,perf,cc)
         self.update_fx_btn()
 
     def build_tab_voice(self):
@@ -654,6 +610,7 @@ class Main(QWidget):
             return {}
 
     def save_cfg(self):
+        self.studio.persist()
         c = self.cfg
         c.update({
             "voice": self.current_model().name if self.current_model() else "",
@@ -717,7 +674,7 @@ class Main(QWidget):
     def load_preset(self, name):
         p = self.cfg["presets"].get(name)
         if not p:
-            return
+            p = {}
         self._loading_preset = True
         self.s_pitch.setValue(int(p.get("pitch", 0)))
         self.s_index.setValue(int(round(p.get("index_rate", 0.5) * 100)))
@@ -735,7 +692,10 @@ class Main(QWidget):
         for i, m in enumerate(self.models):
             QListWidgetItem(("🎙  " if m.index else "◌  ") + m.name, self.voice_list)
         self.voice_list.blockSignals(False)
+        self.studio.refresh()
         if not self.models:
+            self._cur_voice=None
+            self.studio.selected(None)
             self.voice_info.setText("Aucune voix. Mets un dossier avec un .pth (+ .index) dans « models ».")
             return
         names = [m.name for m in self.models]
@@ -751,10 +711,17 @@ class Main(QWidget):
         m = self.current_model()
         if not m or m.name == self._cur_voice:
             return
+        if self.busy() and self.engine.running and self._cur_voice:
+            for i,previous in enumerate(self.models):
+                if previous.name==self._cur_voice:
+                    self.voice_list.setCurrentRow(i)
+                    return
         self.store_preset()
         self._cur_voice = m.name
         self.load_preset(m.name)
-        self.voice_info.setText("Index : " + (Path(m.index).name if m.index else "aucun (ressemblance désactivée)"))
+        self.studio.selected(m)
+        self.voice_info.setText("Index associé" if m.index else "Sans index")
+        self.voice_info.setToolTip(Path(m.index).name if m.index else "")
         if self.engine.running and not self.busy():
             self.hot_switch(m)
         self.update_overlay()
@@ -762,6 +729,7 @@ class Main(QWidget):
     def update_training(self, on):
         """La création d'une voix occupe la carte graphique : pas de temps réel pendant ce temps."""
         self.start_btn.setEnabled(not on)
+        self.studio.training(on)
         self.boost_btn.setEnabled(not on)
         self.status.setText("Création d'une voix en cours…" if on else "Prêt.")
 
@@ -791,7 +759,12 @@ class Main(QWidget):
         self.launch(lambda w: self.engine.switch_model(m, preset),
                     lambda _: (self.overlay.update_state(loading=False, voice=m.name),
                                self.status.setText(f"En marche : {m.name}")),
-                    lambda msg: self.overlay.update_state(loading=False))
+                    lambda msg: self.switch_failed())
+
+    def switch_failed(self):
+        self.engine.stop()
+        self.set_running(False)
+        self.status.setText("Changement impossible. Micro virtuel coupé.")
 
     # ============================================================ audio
     def refresh_devices(self, keep_api=False):
@@ -865,7 +838,12 @@ class Main(QWidget):
         return self.worker is not None and self.worker.isRunning()
 
     def launch(self, fn, ok, fail=None, progress=None):
+        if self.busy():
+            self.status.setText("Traitement déjà en cours.")
+            return
+        self.voice_list.setEnabled(False)
         self.worker = Worker(fn)
+        self.worker.finished.connect(lambda:self.voice_list.setEnabled(True))
         self.worker.ok.connect(ok)
         self.worker.fail.connect(lambda m: (fail(m) if fail else None, self.show_error(m)))
         if progress:
@@ -878,7 +856,7 @@ class Main(QWidget):
 
     # ======================================================== actions
     def start_stop(self):
-        if self.busy():
+        if self.busy() or self.creator.training or self.creator.recording:
             return
         if self.engine.running:
             self.engine.stop()
@@ -900,6 +878,8 @@ class Main(QWidget):
                     lambda m: self.set_running(False))
 
     def set_running(self, on):
+        self.studio.loads.clear()
+        self.studio.wave.update()
         self.start_btn.setEnabled(True)
         self.start_btn.setText("■  ARRÊTER" if on else "▶  DÉMARRER")
         self.start_btn.setProperty("running", "true" if on else "false")
@@ -907,16 +887,20 @@ class Main(QWidget):
         self.overlay.update_state(loading=False)
         if not on:
             self.lat_big.setText("—")
+            self.lat_lbl.setText("Latence estimée")
+            self.studio.reset_test()
         self.update_overlay()
 
     def toggle_effect(self):
+        if self.studio.hold.isChecked():
+            return
         self.engine.set_effect(not self.engine.effect_on)
         self.update_fx_btn()
         self.update_overlay()
 
     def update_fx_btn(self):
         on = self.engine.effect_on
-        self.fx_btn.setText("VOIX IA : ON" if on else "VOIX IA : OFF (vraie voix)")
+        self.fx_btn.setText("Voix IA active" if on else ("Voix coupée" if self.engine.lock_raw else "Voix réelle"))
         self.fx_btn.setProperty("on", "true" if on else "false")
         restyle(self.fx_btn)
 
@@ -927,19 +911,16 @@ class Main(QWidget):
         if self.mon_cb.currentIndex() < 0:
             QMessageBox.information(self, "VoxShift", "Choisis ton casque dans « Casque (t'entendre) ».")
             return
+        if self.busy() or self.studio.test_type or not self.engine.effect_on or self.studio.hold.isChecked():
+            self.status.setText("Active la voix en mode continu pour comparer.")
+            return
+        self.studio.test_type = "ab"
         self.engine.record_test(5.0)
         self.test_btn.setEnabled(False)
         self.test_btn.setText("🔴  Parle… (5 s)")
 
     def on_test_done(self, audio, sr):
-        self.test_btn.setText("▶  Lecture du test…")
-        dev = self._outs[self.mon_cb.currentIndex()][0]
-        try:
-            sd.play(audio * 0.9, sr, device=dev)
-        except Exception as e:
-            self.status.setText(f"Lecture impossible : {e}")
-        QTimer.singleShot(int(len(audio) / sr * 1000) + 300, lambda: (
-            self.test_btn.setEnabled(True), self.test_btn.setText("🎧  Test : parle 5 s")))
+        self.studio.finish_test(audio,sr)
 
     def run_benchmark(self):
         if self.busy():
@@ -1029,6 +1010,7 @@ class Main(QWidget):
     # ======================================================== raccourcis
     def register_hotkeys(self):
         if keyboard is None:
+            if SELFTEST:return
             self.status.setText("Module « keyboard » absent : raccourcis désactivés.")
             return
         try:
@@ -1048,11 +1030,31 @@ class Main(QWidget):
                 keyboard.add_hotkey(key, self.bridge.action.emit, args=(act,))
             except Exception:
                 bad.append(key)
+        try:
+            keyboard.add_hotkey("ctrl+alt+v",self.bridge.action.emit,args=("wheel",))
+            if self.studio.hold.isChecked():
+                key=self.studio.key.text().strip()
+                keyboard.add_hotkey(key,self.bridge.action.emit,args=("down",))
+                keyboard.add_hotkey(key,self.bridge.action.emit,args=("up",),trigger_on_release=True)
+        except Exception:
+            bad.append("Maintien / roue")
         if bad:
             self.status.setText("Raccourci invalide : " + ", ".join(bad))
 
     def on_action(self, act):
-        if act == "fx":
+        if act in ("enable","mute","down","up"):
+            if act in ("down","up") and not self.studio.hold.isChecked():
+                return
+            if act=="enable" and self.studio.hold.isChecked():
+                return
+            if act=="mute":
+                self.studio.safe.setChecked(True)
+            self.engine.set_effect(act in ("enable","down"))
+            self.update_fx_btn()
+            self.update_overlay()
+        elif act=="wheel":
+            self.studio.wheel()
+        elif act == "fx":
             self.toggle_effect()
         elif act == "next":
             self.step_voice(1)
@@ -1075,6 +1077,7 @@ class Main(QWidget):
         if not hasattr(self, "c_ov"):
             return
         m = self.current_model()
+        self.overlay.lock_raw = self.engine.lock_raw
         self.overlay.corner = self.ov_pos.currentText()
         self.overlay.update_state(running=self.engine.running, on=self.engine.effect_on,
                                   voice=m.name if m else "")
@@ -1085,10 +1088,10 @@ class Main(QWidget):
             self.overlay.hide()
 
     def on_stats(self, ms, load, lat):
+        self.studio.stats(ms,load,lat)
         self.overlay.update_state(ms=lat)
         self.lat_big.setText(f"~{lat} ms")
-        warn = "\n⚠ Trop lent : clique sur « Optimiser » ou passe en fcpe" if load > 0.9 else ""
-        self.lat_lbl.setText(f"Latence estimée · calcul {ms} ms · charge GPU {int(load * 100)}%{warn}")
+        self.lat_lbl.setText(f"Calcul {ms} ms  ·  bloc {load:.0%}")
 
     def on_error(self, msg):
         if msg != self._last_err:
@@ -1097,9 +1100,14 @@ class Main(QWidget):
             self.status.setText("Erreur audio : " + msg.strip().splitlines()[-1][:140])
 
     def closeEvent(self, e):
+        if self.busy():
+            self.status.setText("Attends la fin du traitement avant de fermer.")
+            e.ignore()
+            return
         if not self.creator.can_close():
             e.ignore()
             return
+        self.studio.close()
         self.store_preset()
         self.save_cfg()
         self.engine.stop()
@@ -1126,7 +1134,7 @@ def main():
     eng.MODELS_DIR.mkdir(exist_ok=True)
     eng.SOUNDS_DIR.mkdir(exist_ok=True)
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setStyleSheet(QSS)
+    app.setStyleSheet(QSS + STYLE)
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
     if SELFTEST:

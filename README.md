@@ -10,6 +10,16 @@ Ton micro ──► VoxShift (RTX) ──► CABLE Input ══► « CABLE Outp
 
 ---
 
+## Studio 1.6.0
+
+- **Mes voix** propose les favoris, la recherche et les avatars. Ctrl + Alt + V ouvre la roue de sélection.
+- **Micro et voix** permet de comparer cinq secondes avant et après conversion. Pour calibrer, démarre le moteur puis parle pendant 15 secondes avec des pauses. Une référence vocale permet aussi d'estimer la hauteur et le formant.
+- **Mode jeu** propose des profils par application et la transformation par maintien de touche (F6 par défaut). Garde la protection de la voix originale activée pour couper la sortie quand la conversion est désactivée.
+- **Entraînement** permet de contrôler les prises, de préparer une file et de reprendre une session. Le score de validation sert à comparer les étapes d'un même entraînement. Écoute les aperçus pour juger la ressemblance.
+- **Atelier audio** convertit les fichiers hors ligne. La vidéo nécessite FFmpeg. La première isolation de voix télécharge les poids de séparation.
+- **Performances** affiche des mesures locales. Le délai réseau de Discord reste hors de cette estimation.
+- **Télécommande** fonctionne sur demande en HTTP non chiffré. Utilise uniquement un réseau privé de confiance et ferme la session après usage.
+
 ## 1. Installation (une seule fois)
 
 Il faut Windows 10 (2004) ou 11, une carte graphique NVIDIA et environ 8 Go libres.

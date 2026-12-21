@@ -24,3 +24,5 @@ __pycache__/
 /voice_backups/
 /.export-*/
 /.cache/
+/avatars/
+/VoxShift-Studio.exe

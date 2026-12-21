@@ -130,20 +130,47 @@ def load_clips(folder):
     return clips
 
 
-def extract(clips, device, half):
+def extract(clips, device, half, cache=None):
     """Contenu parlé (HuBERT) + hauteur (RMVPE), à 100 images par seconde."""
-    hubert = load_hubert_model(device, half)
-    rmvpe = RMVPE(str(ROOT / "assets" / "rmvpe" / "rmvpe.pt"), is_half=half, device=device)
+    hubert = rmvpe = None
+    if cache:
+        cache.mkdir(parents=True,exist_ok=True)
+    files = [ROOT / "assets" / f for f in ("rmvpe/rmvpe.pt","hubert_base/pytorch_model.bin","hubert_base/config.json")]
+    version = str(("features-1",half,[(p.stat().st_size,p.stat().st_mtime_ns) if p.exists() else None for p in files])).encode()
     mel_lo, mel_hi = (1127 * np.log(1 + f / 700) for f in (50, 1100))
     items, index_feats = [], []
     for i, wav in enumerate(clips):
         if i % 10 == 0:
             say("features", i, len(clips), "Analyse de la voix")
-        w16 = torch.from_numpy(librosa.resample(wav, orig_sr=SR, target_sr=16000)).to(device)
-        with torch.no_grad():
-            src = (w16.half() if half else w16)[None]
-            feats = extract_hubert_features(hubert, src, "v2")[0].float().cpu().numpy()
-        f0 = np.asarray(rmvpe.infer_from_audio(w16, thred=0.03), dtype="float32")
+        feats = None
+        if cache:
+            key = hashlib.sha256(version)
+            key.update(np.ascontiguousarray(wav))
+            path = cache / (key.hexdigest()+".npz")
+            if path.exists():
+                try:
+                    with np.load(path,allow_pickle=False) as z:
+                        f0, feats = z["f0"], z["feats"]
+                        if feats.ndim != 2 or feats.shape[1]!=768 or f0.ndim!=1:
+                            feats = None
+                except Exception:
+                    feats = None
+        if feats is None:
+            if hubert is None:
+                hubert = load_hubert_model(device, half)
+                rmvpe = RMVPE(str(files[0]), is_half=half, device=device)
+            w16 = torch.from_numpy(librosa.resample(wav, orig_sr=SR, target_sr=16000)).to(device)
+            with torch.no_grad():
+                src = (w16.half() if half else w16)[None]
+                feats = extract_hubert_features(hubert, src, "v2")[0].float().cpu().numpy()
+            f0 = np.asarray(rmvpe.infer_from_audio(w16, thred=0.03), dtype="float32")
+            if cache:
+                try:
+                    with path.with_suffix(".tmp").open("wb") as stream:
+                        np.savez(stream,feats=feats,f0=f0)
+                    os.replace(path.with_suffix(".tmp"),path)
+                except OSError:
+                    print("Cache indisponible, poursuite sans écriture.",flush=True)
         voiced = f0 > 0
         if (not len(f0) or not np.isfinite(f0).all() or not np.isfinite(feats).all()
                 or voiced.mean() < 0.15):
@@ -349,7 +376,36 @@ class Trainer:
         return loss_mel.detach()
 
     # ------------------------------------------------------------- boucle
-    def run(self, items, steps, autosave=None):
+    @torch.no_grad()
+    def evaluate(self, held, folder):
+        import soundfile as sf
+        scores, audio = [], []
+        self.net_g.eval()
+        try:
+            with torch.random.fork_rng(devices=[self.device] if self.cuda else []):
+                torch.random.default_generator.manual_seed(32)
+                if self.cuda:
+                    torch.cuda.manual_seed(32)
+                for it in held:
+                    ph, co, f0, wav = [x[None].to(self.device) for x in it]
+                    n = torch.tensor([ph.shape[1]],device=self.device)
+                    pred = self.net_g.infer(ph,n,co,f0,torch.zeros_like(n))[0][:,0]
+                    target = self.spectral.log_mel(self.spectral.spec(wav))
+                    estimate = self.spectral.log_mel(self.spectral.spec(pred))
+                    scores.append(float(F.l1_loss(estimate,target)))
+                    if len(audio)<4:
+                        audio.extend([pred[0].cpu().numpy(),np.zeros(SR//5,dtype="f")])
+        finally:
+            self.net_g.train()
+        score = float(np.mean(scores))
+        if not np.isfinite(score):
+            raise RuntimeError("Validation instable. Dernière sauvegarde conservée.")
+        folder.mkdir(parents=True,exist_ok=True)
+        sf.write(folder/"preview.tmp",np.concatenate(audio),SR,format="WAV")
+        os.replace(folder/"preview.tmp",folder/"preview.wav")
+        return score
+
+    def run(self, items, steps, autosave=None, validate=None):
         first, t0, saved = self.step, time.time(), time.time()
         say("train", self.step, steps, "Entraînement")
         while self.step < steps and not stop_asked.is_set():
@@ -376,6 +432,9 @@ class Trainer:
             done = self.step - first
             if done == 10:
                 t0 = time.time()        # les premières étapes sont lentes, on ne les compte pas
+            if validate and (self.step % 500 == 0 or self.step == steps):
+                if validate():
+                    break
             if self.step % 10 == 0 or self.step == steps:
                 mel = float(mel)
                 if not np.isfinite(mel):
@@ -446,14 +505,27 @@ def main():
     p.add_argument("--fresh", action="store_true", help="ignorer l'entraînement sauvegardé")
     p.add_argument("--from-scratch", action="store_true", help="sans modèle de départ (tests techniques)")
     p.add_argument("--min-seconds", type=float, default=MIN_VOICE_S)
+    p.add_argument("--smart",action="store_true")
+    p.add_argument("--clean",action="store_true")
+    p.add_argument("--no-cache",action="store_true")
     a = p.parse_args()
+    if not a.name or Path(a.name).name != a.name or a.name in (".","..") or ":" in a.name:
+        raise ValueError("Nom de voix invalide")
     threading.Thread(target=listen_stop, daemon=True).start()
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     if device.type == "cpu" and not a.from_scratch:
         raise RuntimeError("Il faut une carte graphique NVIDIA pour créer une voix.")
     torch.backends.cudnn.benchmark = True
 
-    items, index_feats = extract(load_clips(a.audio), device, device.type == "cuda")
+    folder = a.checkpoints / a.name
+    clips = load_clips(a.audio)
+    if a.clean:
+        sys.path.insert(0,str(ROOT / "app"))
+        from studio_audio import isolate
+        clips = [isolate(x,SR) for x in clips]
+    items, index_feats = extract(clips, device, device.type == "cuda",
+                                 None if a.no_cache else folder/"features")
+    del clips
     voice_s = sum(len(it[0]) for it in items) / 100
     print(f"{len(items)} extraits, {voice_s:.0f} s de voix", flush=True)
     if voice_s < a.min_seconds:
@@ -461,8 +533,18 @@ def main():
                            f"{a.min_seconds:.0f} s, et 10 min pour un bon résultat.")
     torch.cuda.empty_cache()
     folder = a.checkpoints / a.name
+    held = []
+    if a.smart and len(items)>=12:
+        take = min(6,max(2,len(items)//12))
+        hold = set(int(i) for i in np.linspace(0,len(items)-1,take))
+        held = [items[i] for i in sorted(hold)]
+        items = [x for i,x in enumerate(items) if i not in hold]
+        if device.type == "cuda":
+            free = torch.cuda.mem_get_info()[0]/2**30
+            a.batch = min(a.batch, 8 if free>6 else 4 if free>3.5 else 2)
+        print(f"Validation sur {len(held)} extraits réservés, lots de {a.batch}",flush=True)
     # Invalider les anciens indices après un changement de découpage ou de données.
-    data = [["quiet-v1", len(items)]] + [
+    data = [["studio-v1", len(items), len(held), a.clean]] + [
         [f.relative_to(a.audio).as_posix(), f.stat().st_size, f.stat().st_mtime_ns]
         for f in audio_files(a.audio)]
     torch.manual_seed(1234)
@@ -487,7 +569,33 @@ def main():
             print(f"Sauvegarde impossible : {e}", flush=True)
             return False
     first = trainer.step
-    trainer.run(items, a.steps, save)
+    best = folder / "best.pt"
+    fingerprint = hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    stats = {"loss":float("inf"),"stale":0,"step":0}
+    history = folder/"history.jsonl"
+    if a.fresh and history.exists():
+        history.rename(folder/f"history-{time.time_ns()}.jsonl")
+    if first and held and best.exists():
+        old = torch.load(best,map_location="cpu",weights_only=True)
+        if old.get("data")==fingerprint and old["step"]<=first:
+            stats.update(loss=old["loss"],step=old["step"])
+        del old
+
+    def validate():
+        score = trainer.evaluate(held,folder)
+        if score < stats["loss"]:
+            stats.update(loss=score,step=trainer.step,stale=0)
+            torch.save(dict(data=fingerprint,loss=score,step=trainer.step,
+                            net=trainer.net_g.state_dict()),folder/"best.tmp")
+            os.replace(folder/"best.tmp",best)
+        else:
+            stats["stale"]+=1
+        with history.open("a",encoding="utf8") as f:
+            print(json.dumps(dict(step=trainer.step,loss=score,best=stats["step"],data=fingerprint)),file=f)
+        say("validation",trainer.step,a.steps,f"Validation {score:.3f} · meilleur passage {stats['step']}")
+        return stats["stale"]>=4 and trainer.step>=2500
+
+    trainer.run(items, a.steps, save, validate if held else None)
     if trainer.step < 10:
         raise RuntimeError("Entraînement arrêté trop tôt : rien à garder.")
     if trainer.step > first:
@@ -499,7 +607,14 @@ def main():
     if pause_asked.is_set():
         say("paused", trainer.step, a.steps, "En pause")
         return
-    save_voice(trainer.net_g, index_feats, a.name, trainer.step, a.models)
+    exported = trainer.step
+    if held and stats["step"]:
+        chosen = torch.load(best,map_location="cpu",weights_only=True)
+        if chosen["data"]==fingerprint and chosen["step"]==stats["step"]:
+            trainer.net_g.load_state_dict(chosen["net"])
+            exported=chosen["step"]
+    save_voice(trainer.net_g, index_feats, a.name, exported, a.models)
+    print(f"Export de l'étape {exported}",flush=True)
     say("done", 1, 1, "Voix prête", name=a.name)
 
 
