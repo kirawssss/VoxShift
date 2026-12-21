@@ -69,9 +69,17 @@ Clique sur **↻ Actualiser** dans l'appli pour les voir apparaître.
 6. Dans **OBS** : Source « Capture audio entrante » → **CABLE Output**.
    Retire ton vrai micro de la scène, sinon on entend les deux voix.
 
-7. Va dans l'onglet **⚡ Latence** et clique une fois sur **Optimiser automatiquement**, avec Fortnite fermé.
-   L'appli mesure ta carte graphique et règle la latence la plus basse qui ne craque pas, avec 30 % de marge pour le jeu.
+7. Dans **Latence**, clique sur **Optimiser automatiquement**. Le test utilise la voix IA et tient compte des pics de calcul. Refais un essai en jeu si le son craque.
 8. Clique sur **🎧 Test : parle 5 s** : tu parles, puis tu t'entends avec la voix IA dans ton casque.
+
+### Anti-écho casque (bêta)
+
+Dans **Audio**, coche **Anti-écho casque**, puis redémarre la voix. Utilise le même casque comme sortie multimédia Windows par défaut et comme sortie Discord. Choisis ton micro physique dans VoxShift, **CABLE Input** comme sortie VoxShift et **CABLE Output** comme entrée Discord.
+
+L’application analyse en mémoire le son de la sortie Windows par défaut pour atténuer les fuites courtes du casque avant la conversion IA. Aucun son de référence n’est enregistré sur disque. Si la capture échoue, le micro reste transmis sans correction. Après un changement de périphérique, redémarre la voix. Le résultat dépend du casque et du routage.
+
+Lors du remplacement d’une voix entraînée, les anciens fichiers du modèle sont conservés dans le dossier local `voice_backups`.
+
 
 ### Raccourcis (même en jeu, modifiables)
 
@@ -123,10 +131,15 @@ Onglet **✨ Créer une voix** :
    garde un seul onglet avec du son.
 2. Enregistre 10 min ou plus d'une seule personne, sans musique, en une ou plusieurs prises.
    Tu peux aussi déposer tes propres fichiers audio dans le dossier « Enregistrements », ou y supprimer une prise ratée.
-3. Coche l'accord, choisis la qualité et clique sur **Créer la voix**. Sur une RTX 5060, compte environ
-   12 min (rapide), 30 min (normale) ou 1 h (poussée). Ferme tes jeux pendant ce temps.
+3. Coche l'accord, choisis la qualité et clique sur **Créer la voix**. La durée dépend du GPU, du lot et de la longueur des extraits. Ferme tes jeux pendant ce temps.
    La première fois, le modèle de départ est téléchargé.
 4. La voix apparaît dans ta liste, prête à l'emploi.
+
+**Reprendre un entraînement :** « Arrêter et garder » crée la voix avec ce qui est déjà appris. Plus tard, remets le même nom et
+clique sur **Reprendre** : ça repart au même point, même après avoir fermé l'appli. Tu peux aussi continuer une voix terminée en
+choisissant une qualité plus haute, avec de nouveaux enregistrements si tu en as ajouté. Une sauvegarde est faite toutes les
+10 min en cas de coupure. Elle prend environ 1,3 Go par voix dans `training/checkpoints` : supprime le dossier d'une voix quand
+tu ne veux plus la continuer (la voix elle-même reste utilisable).
 
 Uniquement ta voix ou celle d'une personne qui est d'accord.
 

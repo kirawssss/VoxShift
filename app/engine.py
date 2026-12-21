@@ -100,6 +100,7 @@ class Settings:
     block_time: float = 0.20
     crossfade_time: float = 0.05
     extra_time: float = 2.5
+    headset_aec: bool = False
     noise_in: bool = True
     noise_out: bool = False
     wasapi_exclusive: bool = False
@@ -128,10 +129,35 @@ def gpu_name():
 
 
 # ------------------------------------------------------------------- moteur
+def soft_gate(audio, history, hop, threshold):
+    """Fenêtres de 40 ms, transition de 6 dB et fondu de 10 ms entre mesures."""
+    x = np.concatenate((history, audio))
+    history[:] = x[-4 * hop:]
+    frames = np.lib.stride_tricks.sliding_window_view(x, 4 * hop)[::hop]
+    level = np.sqrt(np.mean(frames * frames, axis=1))
+    ratio = level / (10 ** (threshold / 20))
+    gain = np.clip(2 * ratio - 1, 0, 1)
+    gain = gain * gain * (3 - 2 * gain)
+    # Même recouvrement que le rééchantillonneur, aucun bloc de délai ajouté.
+    y = x[2 * hop:]
+    y *= np.interp(np.arange(y.size), np.arange(gain.size) * hop, gain).astype(np.float32)
+    return y
+
+
+def rms_envelope(x, hop, length):
+    """Même centrage que librosa.feature.rms, sur le périphérique du signal."""
+    frames = F.pad(x, (2 * hop, 2 * hop)).unfold(0, 4 * hop, hop)
+    rms = frames.square().mean(dim=-1).sqrt()
+    return F.interpolate(rms[None, None], size=length + 1,
+                         mode="linear", align_corners=True)[0, 0, :-1]
+
+
 class VoiceEngine:
     def __init__(self, on_stats=None, on_error=None, on_warn=None, on_test_done=None):
         self.config = _Config()
         self.rvc = None
+        self.aec = None
+        self.aec_error = ''
         self.stream = None
         self.monitor_stream = None
         self.running = False
@@ -246,6 +272,11 @@ class VoiceEngine:
                     pass
                 setattr(self, name, None)
 
+        if self.aec is not None:
+            self.aec.stop()
+            self.aec = None
+        self.aec_error = ""
+
     def switch_model(self, model: VoiceModel, preset=None):
         """Change de voix sans couper le flux (environ 1 s de silence)."""
         s = copy.copy(self.s)
@@ -324,11 +355,8 @@ class VoiceEngine:
             fake = np.repeat((0.05 * np.sin(2 * np.pi * 220 * t)).astype("float32")[:, None],
                              self.in_ch, axis=1)
             out = np.zeros((self.block_frame, self.out_ch), dtype="float32")
-            saved = self._rec, self.effect_on
-            self._rec, self.effect_on = None, True
             for _ in range(2):
                 self._process(fake, out, mix=False)
-            self._rec, self.effect_on = saved
             if self.config.device.type == "cuda":
                 torch.cuda.synchronize(self.config.device)
         except Exception:
@@ -352,6 +380,14 @@ class VoiceEngine:
             device=(s.input_device, s.output_device), dtype="float32",
             extra_settings=extra,
         )
+        if s.headset_aec:
+            try:
+                from headset_aec import HeadsetAEC
+                self.aec = HeadsetAEC(self.samplerate)
+                self.aec.start()
+            except Exception as exc:
+                self.aec = None
+                self.aec_error = str(exc) or type(exc).__name__
         self.stream.start()
         self.device_latency = sum(self.stream.latency) if isinstance(self.stream.latency, tuple) \
             else float(self.stream.latency)
@@ -443,8 +479,10 @@ class VoiceEngine:
 
     def _process(self, indata, outdata, mix=True):
         s, dev = self.s, self.config.device
-        vc = self.effect_on
-        indata = librosa.to_mono(indata.T.copy()).astype("float32")
+        vc = self.effect_on if mix else True  # calibrer avec IA même en mode direct
+        indata = indata[:, 0].copy() if indata.shape[1] == 1 else indata.mean(axis=1, dtype=np.float32)
+        if mix and self.aec is not None:
+            indata = self.aec.process(indata)
         if s.input_gain_db:
             # gain + limiteur doux (tanh) : monte les sons faibles sans saturer les cris
             indata = np.tanh(indata * np.float32(10 ** (s.input_gain_db / 20))).astype("float32")
@@ -452,15 +490,9 @@ class VoiceEngine:
             peak = float(np.max(np.abs(indata))) if indata.size else 0.0
             self.in_level_db = 20 * np.log10(peak + 1e-6)
         if s.threshold > -60:
-            indata = np.append(self.rms_buffer, indata)
-            rms = librosa.feature.rms(y=indata, frame_length=4 * self.zc, hop_length=self.zc)[:, 2:]
+            indata = soft_gate(indata, self.rms_buffer, self.zc, s.threshold)
+        else:
             self.rms_buffer[:] = indata[-4 * self.zc:]
-            indata = indata[2 * self.zc - self.zc // 2:]
-            quiet = librosa.amplitude_to_db(rms, ref=1.0)[0] < s.threshold
-            for i in range(quiet.shape[0]):
-                if quiet[i]:
-                    indata[i * self.zc:(i + 1) * self.zc] = 0
-            indata = indata[self.zc // 2:]
         self.input_wav[:-self.block_frame] = self.input_wav[self.block_frame:].clone()
         self.input_wav[-indata.shape[0]:] = torch.from_numpy(indata).to(dev)
         self.input_wav_res[:-self.block_frame_16k] = self.input_wav_res[self.block_frame_16k:].clone()
@@ -499,13 +531,8 @@ class VoiceEngine:
         if s.rms_mix_rate < 1 and vc:
             iw = base[self.extra_frame:]
             n = infer_wav.shape[0]
-            rms1 = torch.from_numpy(librosa.feature.rms(
-                y=iw[:n].cpu().numpy(), frame_length=4 * self.zc, hop_length=self.zc)).to(dev)
-            rms1 = F.interpolate(rms1.unsqueeze(0), size=n + 1, mode="linear", align_corners=True)[0, 0, :-1]
-            rms2 = torch.from_numpy(librosa.feature.rms(
-                y=infer_wav.cpu().numpy(), frame_length=4 * self.zc, hop_length=self.zc)).to(dev)
-            rms2 = F.interpolate(rms2.unsqueeze(0), size=n + 1, mode="linear", align_corners=True)[0, 0, :-1]
-            rms2 = torch.clamp(rms2, min=1e-3)
+            rms1 = rms_envelope(iw[:n], self.zc, n)
+            rms2 = rms_envelope(infer_wav, self.zc, n).clamp_min(1e-3)
             infer_wav *= torch.pow(rms1 / rms2, 1.0 - s.rms_mix_rate)
 
         conv_input = infer_wav[None, None, :self.sola_buffer_frame + self.sola_search_frame]
@@ -519,11 +546,11 @@ class VoiceEngine:
 
         voice = infer_wav[:self.block_frame].cpu().numpy()
         if not mix:
-            outdata[:] = np.repeat(voice[:, None], self.out_ch, axis=1)
+            outdata[:] = voice[:, None]
             return
         sounds = self._mix_sounds(voice.shape[0]) if self._sounds else None
         out = voice if sounds is None else np.clip(voice + sounds, -1, 1)
-        outdata[:] = np.repeat(out[:, None], self.out_ch, axis=1)
+        outdata[:] = out[:, None]
 
         if self.monitor_stream is not None:
             mon = None
@@ -543,7 +570,7 @@ class VoiceEngine:
 
     # ------------------------------------------------ réglage automatique
     def benchmark(self, settings: Settings, progress=None,
-                  blocks=(0.08, 0.10, 0.12, 0.15, 0.18, 0.20, 0.25, 0.30, 0.35),
+                  blocks=(0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.20, 0.25, 0.30, 0.35),
                   extras=(2.0, 1.5, 1.0), target=0.6):
         """Mesure le temps de calcul réel et choisit la plus petite latence sans craquement.
         Renvoie (block_time, extra_time, compute_ms, rapport texte)."""
@@ -571,15 +598,15 @@ class VoiceEngine:
                 for _ in range(2):
                     self._process(fake, out, mix=False)
                 times = []
-                for _ in range(6):
+                for _ in range(12):
                     t0 = time.perf_counter()
                     self._process(fake, out, mix=False)
                     if self.config.device.type == "cuda":
                         torch.cuda.synchronize()
                     times.append(time.perf_counter() - t0)
-                c = float(np.median(times))
-                ok = c < target * block
-                lines.append(f"bloc {int(block*1000):>3} ms · contexte {extra} s → calcul "
+                c = float(np.percentile(times, 95))
+                ok = c < target * block and max(times) < block
+                lines.append(f"bloc {int(block*1000):>3} ms · contexte {extra} s → p95 "
                              f"{int(c*1000)} ms {'✓' if ok else '✗'}")
                 if ok:
                     lat = block + c

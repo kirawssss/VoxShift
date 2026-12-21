@@ -26,8 +26,8 @@ DOWNLOAD = f"https://github.com/{REPO}/releases/download/"
 ROOT = Path(__file__).resolve().parent.parent
 NO_WINDOW = 0x08000000
 # jamais écrasés, même si un zip en contenait
-PRIVATE = {"models", "sounds", ".venv", ".update", ".git", "config.json", "voxshift.log"}
-PRIVATE_SUB = {("training", "recordings"), ("training", "dataset")}
+PRIVATE = {"voice_backups", "models", "sounds", ".venv", ".update", ".git", "config.json", "voxshift.log"}
+PRIVATE_SUB = {("training", "recordings"), ("training", "dataset"), ("training", "checkpoints")}
 
 
 def parse(v):

@@ -7,6 +7,8 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Le dossier des dépendances peut être en lecture seule.
+os.environ.setdefault("NUMBA_CACHE_DIR", str(ROOT / ".cache" / "numba"))
 
 # Lancé sans console (pythonw) : tout ce qui s'affiche va dans voxshift.log
 if (sys.stdout is None or sys.stderr is None) and "--selftest" not in sys.argv:
@@ -264,6 +266,15 @@ class Main(QWidget):
         self.level_timer.start()
 
     def update_level(self):
+        aec = self.engine.aec
+        if self.engine.running and self.engine.s.headset_aec:
+            msg = aec.status if aec else "Inactif · " + self.engine.aec_error
+            self.aec_info.setText("Anti-écho · " + msg)
+        elif self.c_aec.isChecked():
+            self.aec_info.setText("Choisis le casque par défaut de Windows dans Discord, puis démarre la voix.")
+        else:
+            self.aec_info.setText("")
+        self.aec_info.setVisible(bool(self.aec_info.text()))
         if not self.engine.running:
             self.level_bar.setValue(-60)
             self.level_lbl.setText("—")
@@ -453,6 +464,12 @@ class Main(QWidget):
         self.level_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         g4.addWidget(self.level_lbl, 1, 2)
         dl.addLayout(g4)
+        self.c_aec = QCheckBox("Anti-écho casque (bêta) · redémarre la voix")
+        self.c_aec.setToolTip("Utilise le son de la sortie Windows par défaut en mémoire, sans fichier. "
+                              "Choisis le même casque dans Windows et Discord.")
+        dl.addWidget(self.c_aec)
+        self.aec_info = self.sub("")
+        dl.addWidget(self.aec_info)
         self.sr_warn = self.sub("")
         self.sr_warn.setStyleSheet("color: #fbbf24;")
         dl.addWidget(self.sr_warn)
@@ -525,7 +542,7 @@ class Main(QWidget):
         lay.setSpacing(12)
         bc, bl = self.card("Réglage automatique")
         bl.addWidget(self.sub("Teste ta carte graphique avec la voix sélectionnée et choisit la latence la plus "
-                              "basse qui ne craque pas. Ferme Fortnite pendant le test, puis garde 30 % de marge en jeu."))
+                              "basse qui ne craque pas. Teste aussi en jeu pour tenir compte de la charge GPU."))
         self.boost_btn = QPushButton("⚡  Optimiser automatiquement")
         self.boost_btn.setObjectName("boost")
         self.boost_btn.clicked.connect(self.run_benchmark)
@@ -644,6 +661,7 @@ class Main(QWidget):
             "output": self.out_cb.currentText(), "monitor_dev": self.mon_cb.currentText(),
             "f0method": self.f0_cb.currentText(),
             "block_time": self.s_block.value() / 100, "extra_time": self.s_extra.value() / 10,
+            "headset_aec": self.c_aec.isChecked(),
             "noise_in": self.c_nin.isChecked(), "noise_out": self.c_nout.isChecked(),
             "wasapi_exclusive": self.c_excl.isChecked(), "monitor": self.c_mon.isChecked(),
             "overlay": self.c_ov.isChecked(), "overlay_pos": self.ov_pos.currentText(),
@@ -666,6 +684,7 @@ class Main(QWidget):
         self.f0_cb.setCurrentText(c.get("f0method", "rmvpe"))
         self.s_block.setValue(int(round(c.get("block_time", 0.2) * 100)))
         self.s_extra.setValue(int(round(c.get("extra_time", 2.0) * 10)))
+        self.c_aec.setChecked(c.get("headset_aec", False))
         self.c_nin.setChecked(c.get("noise_in", True))
         self.c_nout.setChecked(c.get("noise_out", False))
         self.c_excl.setChecked(c.get("wasapi_exclusive", False))
@@ -832,6 +851,7 @@ class Main(QWidget):
         s.f0method = self.f0_cb.currentText()
         s.block_time = self.s_block.value() / 100
         s.extra_time = self.s_extra.value() / 10
+        s.headset_aec = self.c_aec.isChecked()
         s.noise_in = self.c_nin.isChecked()
         s.noise_out = self.c_nout.isChecked()
         s.wasapi_exclusive = self.c_excl.isChecked()
@@ -950,13 +970,12 @@ class Main(QWidget):
                                                 "et désactive l'anti-bruit, puis relance.")
                 self.status.setText("Optimisation : trop lent.")
                 return
-            # 30 % de marge pour le jeu qui tourne en même temps
-            safe = min(0.6, block * 1.3)
-            self.s_block.setValue(int(round(safe * 100)))
+            # Le test réserve déjà 40 % du bloc au 95e percentile.
+            self.s_block.setValue(int(round(block * 100)))
             self.s_extra.setValue(int(round(extra * 10)))
             self.bench_txt.setText(report + f"\n\n→ Choisi : bloc {int(self.s_block.value() * 10)} ms "
-                                            f"(dont 30 % de marge pour le jeu), contexte {extra} s, "
-                                            f"calcul ≈ {int(comp)} ms")
+                                            f"(bloc testé), contexte {extra} s, "
+                                            f"calcul p95 ≈ {int(comp)} ms")
             self.save_cfg()
             self.status.setText("Optimisation terminée.")
             if was_running:

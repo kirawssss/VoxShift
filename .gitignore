@@ -18,5 +18,9 @@ __pycache__/
 /assets/*
 /training/recordings/
 /training/dataset/
+/training/checkpoints/
 !.gitkeep
 !/assets/voxshift.ico
+/voice_backups/
+/.export-*/
+/.cache/

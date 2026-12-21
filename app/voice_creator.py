@@ -19,6 +19,7 @@ import capture
 import engine as eng
 
 RECORDINGS_DIR = eng.ROOT / "training" / "recordings"
+CHECKPOINTS_DIR = eng.ROOT / "training" / "checkpoints"
 TRAINER = eng.ROOT / "training" / "train_voice.py"
 QUALITIES = [("Rapide (pour essayer)", 1500), ("Normale", 4000), ("Poussée (plus long)", 8000)]
 RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}
@@ -48,6 +49,17 @@ def recorded_seconds(name):
     return total
 
 
+def saved_steps(name):
+    """Étapes déjà faites pour cette voix, 0 s'il n'y a rien à reprendre."""
+    d = CHECKPOINTS_DIR / name
+    try:
+        if name and (d / "etat.pt").is_file():
+            return int(json.loads((d / "etat.json").read_text(encoding="utf-8"))["step"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return 0
+
+
 class VoiceCreator(QWidget):
     def __init__(self, main):
         super().__init__()
@@ -58,7 +70,7 @@ class VoiceCreator(QWidget):
         self._buf = b""
         self._error = ""
         self._finished_name = ""
-        self._cancelled = False
+        self._cancelled = self._paused = False
         self.build()
         self.refresh_windows()
         self.update_state()
@@ -117,6 +129,7 @@ class VoiceCreator(QWidget):
         self.quality = QComboBox()
         self.quality.addItems([n for n, _ in QUALITIES])
         self.quality.setCurrentIndex(1)
+        self.quality.currentIndexChanged.connect(self.update_state)
         q.addWidget(self.quality, 1)
         tl.addLayout(q)
         self.consent = QCheckBox("C'est ma voix, ou la personne est d'accord")
@@ -125,10 +138,14 @@ class VoiceCreator(QWidget):
         row2 = QHBoxLayout()
         self.train_btn = QPushButton("✨  Créer la voix")
         self.train_btn.setObjectName("boost")
-        self.train_btn.clicked.connect(self.start_training)
+        self.train_btn.clicked.connect(lambda: self.start_training())
         row2.addWidget(self.train_btn, 1)
-        self.stop_btn = QPushButton("Arrêter et garder")
-        self.stop_btn.setToolTip("Termine maintenant et garde la voix obtenue jusqu'ici")
+        self.fresh_btn = QPushButton("Repartir de zéro")
+        self.fresh_btn.setToolTip("Oublie l'entraînement sauvegardé et recommence avec les enregistrements actuels")
+        self.fresh_btn.clicked.connect(lambda: self.start_training(fresh=True))
+        row2.addWidget(self.fresh_btn)
+        self.stop_btn = QPushButton("⏸  Arrêter et garder")
+        self.stop_btn.setToolTip("Crée la voix avec ce qui est déjà appris. Tu pourras reprendre l'entraînement plus tard.")
         self.stop_btn.clicked.connect(self.stop_training)
         row2.addWidget(self.stop_btn)
         self.cancel_btn = QPushButton("Annuler")
@@ -162,7 +179,24 @@ class VoiceCreator(QWidget):
         self.rec_btn.setText("■  Arrêter l'enregistrement" if self.recording else "⏺  Enregistrer")
         self.quality.setEnabled(free)
         self.consent.setEnabled(free)
-        self.train_btn.setEnabled(free and secs > 0 and self.consent.isChecked())
+        done, goal = saved_steps(name), QUALITIES[self.quality.currentIndex()][1]
+        ready = free and secs > 0 and self.consent.isChecked()
+        exists = any(m.name.lower() == name.lower() for m in getattr(self.main, "models", []))
+        self.train_btn.setEnabled(ready and (done < goal or not exists))
+        self.train_btn.setText(f"▶  Reprendre à {100 * done // goal} %" if 0 < done < goal else "✨  Créer la voix")
+        self.fresh_btn.setVisible(done > 0 and not self.training)
+        self.fresh_btn.setEnabled(ready)
+        if not self.training:
+            if done >= goal and exists:
+                self.train_info.setText(f"Entraînement déjà fait ({done} étapes). Choisis une qualité plus haute pour le "
+                                        "continuer, ou repars de zéro.")
+            elif done >= goal:
+                self.train_info.setText("Entraînement terminé, il reste à créer la voix.")
+            elif done:
+                self.train_info.setText(f"Entraînement en pause : {done} étapes sur {goal}. Les enregistrements ajoutés "
+                                        "depuis seront pris en compte.")
+            else:
+                self.train_info.setText("")
         self.stop_btn.setVisible(self.training)
         self.cancel_btn.setVisible(self.training)
         self.bar.setVisible(self.training)
@@ -242,22 +276,29 @@ class VoiceCreator(QWidget):
         self.rec_info.setText(txt)
 
     # ====================================================== entraînement
-    def start_training(self):
+    def start_training(self, fresh=False):
         name = clean_name(self.name.text())
         main = self.main
         if not name or self.training or main.busy():
             return
-        if any(m.name.lower() == name.lower() for m in main.models):
-            if QMessageBox.question(self, "VoxShift", f"La voix « {name} » existe déjà. La remplacer ?") \
-                    != QMessageBox.Yes:
-                return
+        resume = not fresh and saved_steps(name) > 0
+        if fresh:
+            ask = f"Oublier l'entraînement sauvegardé de « {name} » et recommencer ? La voix actuelle reste " \
+                  "utilisable jusqu'à la fin du nouvel entraînement."
+        elif not resume and any(m.name.lower() == name.lower() for m in main.models):
+            ask = f"La voix « {name} » existe déjà. La remplacer ?"
+        else:
+            ask = ""
+        if ask and QMessageBox.question(self, "VoxShift", ask) != QMessageBox.Yes:
+            return
         if main.engine.running:
             main.engine.stop()
             main.set_running(False)
         main.engine.rvc = None              # libère la mémoire de la carte graphique
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        self._buf, self._error, self._finished_name, self._cancelled = b"", "", "", False
+        self._buf, self._error, self._finished_name = b"", "", ""
+        self._cancelled = self._paused = False
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")
         env.insert("PYTHONWARNINGS", "ignore")
@@ -275,7 +316,7 @@ class VoiceCreator(QWidget):
         main.update_training(True)
         p.start(str(Path(sys.executable).with_name("python.exe")),
                 [str(TRAINER), "--audio", str(RECORDINGS_DIR / name), "--name", name,
-                 "--steps", str(QUALITIES[self.quality.currentIndex()][1])])
+                 "--steps", str(QUALITIES[self.quality.currentIndex()][1])] + (["--fresh"] if fresh else []))
 
     def read_output(self):
         self._buf += bytes(self.proc.readAllStandardOutput())
@@ -291,6 +332,8 @@ class VoiceCreator(QWidget):
                 self._error = m["text"]
             elif m["stage"] == "done":
                 self._finished_name = m["name"]
+            elif m["stage"] == "paused":
+                self._paused = True
             else:
                 self.bar.setRange(0, m["total"])
                 self.bar.setValue(m["done"])
@@ -309,8 +352,8 @@ class VoiceCreator(QWidget):
 
     def cancel_training(self):
         if self.training and QMessageBox.question(
-                self, "VoxShift", "Annuler la création ? Les enregistrements sont gardés, "
-                                  "mais l'entraînement en cours est perdu.") == QMessageBox.Yes:
+                self, "VoxShift", "Annuler ? Ce qui a été appris depuis la dernière sauvegarde (10 min au plus) "
+                                  "sera perdu. Pour tout garder, utilise plutôt « Arrêter et garder ».") == QMessageBox.Yes:
             self.kill()
 
     def kill(self):
@@ -333,10 +376,13 @@ class VoiceCreator(QWidget):
         self.update_state()
         self.main.update_training(False)
         if self._cancelled:
-            self.train_info.setText("Création annulée.")
+            self.train_info.setText("Création annulée. " + self.train_info.text())
+        elif self._paused:
+            pass                                # update_state affiche déjà où on en est
         elif self._finished_name:
-            self.train_info.setText(f"✓ « {self._finished_name} » est dans ta liste de voix.")
             self.main.voice_created(self._finished_name)
+            self.update_state()                 # la voix est maintenant dans la liste
+            self.train_info.setText(f"✓ « {self._finished_name} » est dans ta liste de voix.")
         else:
             self.train_info.setText("La création a échoué.")
             self.main.show_error(self._error or "La création de la voix a échoué (détails dans voxshift.log).")
@@ -344,13 +390,17 @@ class VoiceCreator(QWidget):
     # ========================================================= fermeture
     def can_close(self):
         if self.training and QMessageBox.question(
-                self, "VoxShift", "Une voix est en cours de création. Quitter et perdre l'entraînement ?") \
-                != QMessageBox.Yes:
+                self, "VoxShift", "Une voix est en cours de création. Mettre l'entraînement en pause et quitter ? "
+                                  "Tu pourras le reprendre plus tard.") != QMessageBox.Yes:
             return False
         if self.recording:
             self.stop_record()
         if self.training:
             self.proc.blockSignals(True)
-            self.proc.kill()
-            self.proc.waitForFinished(3000)
+            self.train_info.setText("Sauvegarde de l'entraînement…")
+            self.train_info.repaint()
+            self.proc.write(b"pause\n")
+            if not self.proc.waitForFinished(25000):    # encore en préparation : rien de nouveau à garder
+                self.proc.kill()
+                self.proc.waitForFinished(3000)
         return True
