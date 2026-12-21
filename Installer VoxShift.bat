@@ -10,6 +10,8 @@ py -3.12 --version >nul 2>&1
 if errorlevel 1 (
     echo Python 3.12 introuvable : installation automatique avec winget...
     winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
+    rem le PATH de cette fenetre date d'avant l'installation de Python
+    set "PATH=%LOCALAPPDATA%\Programs\Python\Launcher;%PATH%"
     py -3.12 --version >nul 2>&1
     if errorlevel 1 (
         echo.
@@ -27,6 +29,7 @@ if not exist .venv (
 
 set PY=.venv\Scripts\python.exe
 %PY% -m pip install --upgrade pip || goto :err
+if defined VOXSHIFT_SETUP set PIP_PROGRESS_BAR=raw
 
 echo.
 echo [1/4] PyTorch CUDA 12.8 (compatible RTX 50xx, environ 3 Go)...
@@ -42,7 +45,7 @@ echo [3/4] Modeles de base...
 
 echo.
 echo [4/4] Raccourcis Bureau et menu Demarrer...
-powershell -NoProfile -ExecutionPolicy Bypass -File "tools\setup\make_shortcuts.ps1"
+if not defined VOXSHIFT_NO_SHORTCUTS powershell -NoProfile -ExecutionPolicy Bypass -File "tools\setup\make_shortcuts.ps1"
 
 echo.
 echo Verification du micro virtuel VB-Cable...

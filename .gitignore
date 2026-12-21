@@ -1,6 +1,7 @@
 # Tout ce qui est personnel ou téléchargé reste sur le PC
 .venv/
 .update/
+/dist/
 __pycache__/
 /config.json
 *.log

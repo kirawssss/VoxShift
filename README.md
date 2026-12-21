@@ -13,8 +13,15 @@ Ton micro ──► VoxShift (RTX) ──► CABLE Input ══► « CABLE Outp
 ## 1. Installation (une seule fois)
 
 Il faut Windows 10 (2004) ou 11, une carte graphique NVIDIA et environ 8 Go libres.
-Télécharge **`VoxShift-vX.Y.Z.zip`** dans [la dernière version](https://github.com/kirawssss/VoxShift/releases/latest),
-puis décompresse-le dans un dossier à toi (pas dans « Program Files »). Aucune voix n'est fournie.
+Aucune voix n'est fournie.
+
+**Le plus simple :** télécharge
+**[VoxShift-Setup.exe](https://github.com/kirawssss/VoxShift/releases/latest/download/VoxShift-Setup.exe)**, lance-le et clique
+sur Installer. Comme le fichier n'est pas signé, Windows peut afficher « Windows a protégé votre ordinateur » :
+clique sur *Informations complémentaires*, puis *Exécuter quand même*.
+
+**À la main :** télécharge `VoxShift-vX.Y.Z.zip` dans [la dernière version](https://github.com/kirawssss/VoxShift/releases/latest),
+décompresse-le dans un dossier sans accent (pas dans « Program Files »), puis :
 
 1. Double-clique sur **`Installer VoxShift.bat`**. Compte 10 à 15 min : il installe Python 3.12 si besoin,
    télécharge PyTorch (~3 Go) et les modèles de base, puis crée une icône **VoxShift** sur le Bureau et dans
