@@ -367,8 +367,11 @@ class Studio:
             ("Formant", w.s_form, lambda v: f"{v / 10:+.1f}"),
             ("Seuil silence", w.s_thr, lambda v: f"{v} dB"),
             ("Volume", w.s_vol, lambda v: f"{v:+d} dB"),
+            ("Mon retour", w.s_mon, lambda v: f"{v} %"),
         ):
             quick.addWidget(self.quick(*args), 1)
+        quick.itemAt(3).widget().setToolTip("Volume de cette voix pour les autres")
+        quick.itemAt(4).widget().setToolTip("Volume de ta voix dans ton casque. Les autres n'entendent aucune différence.")
         eq = button("Égaliser", self.level)
         eq.setToolTip("Parle quelques secondes, puis clique : toutes tes voix auront le même volume")
         quick.addWidget(eq)

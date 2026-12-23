@@ -418,6 +418,8 @@ class Main(Root):
         self.level_lbl.setProperty("class", "val")
         self.level_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         g4.addWidget(self.level_lbl, 1, 2)
+        self.s_mon = self.slider(g4, 2, "Volume du retour casque", 0, 200, 1.0, lambda x: f"{x:.0%}",
+                                 self.engine.set_monitor_volume, scale=0.01)
         dl.addLayout(g4)
         self.c_aec = Switch("Anti-écho casque (bêta) · redémarre la voix")
         self.c_aec.setToolTip("Utilise le son de la sortie Windows par défaut en mémoire, sans fichier. "
@@ -625,6 +627,7 @@ class Main(Root):
             "hk_fx": self.hk_fx.text().strip(), "hk_next": self.hk_next.text().strip(),
             "hk_prev": self.hk_prev.text().strip(), "hk_stop": self.hk_stop.text().strip(),
             "sound_volume": self.s_svol.value() / 100, "sound_to_monitor": self.c_smon.isChecked(),
+            "monitor_volume": self.s_mon.value() / 100,
             "input_gain_db": self.s_gain.value(), "auto_update": self.c_upd.isChecked(),
         })
         try:
@@ -655,6 +658,7 @@ class Main(Root):
         self.s_svol.setValue(int(round(c.get("sound_volume", 0.7) * 100)))
         self.c_smon.setChecked(c.get("sound_to_monitor", True))
         self.s_gain.setValue(int(c.get("input_gain_db", 0)))
+        self.s_mon.setValue(int(round(c.get("monitor_volume", 1.0) * 100)))
         self.c_upd.setChecked(c.get("auto_update", True))
         names = [m.name for m in self.models]
         if c.get("voice") in names:
@@ -832,6 +836,7 @@ class Main(Root):
         s.sound_volume = self.s_svol.value() / 100
         s.sound_to_monitor = self.c_smon.isChecked()
         s.input_gain_db = self.s_gain.value()
+        s.monitor_volume = self.s_mon.value() / 100
         return s
 
     # ======================================================== tâches

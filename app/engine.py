@@ -92,7 +92,7 @@ class Settings:
     output_device: int = None
     monitor_device: int = None
     monitor: bool = False
-    monitor_volume: float = 0.8
+    monitor_volume: float = 1.0            # ta voix dans ton casque seulement
     pitch: int = 0
     formant: float = 0.0
     index_rate: float = 0.5
@@ -191,6 +191,7 @@ class VoiceEngine:
         self.late = deque(maxlen=64)          # instants des blocs calculés trop tard
         self.gaps = deque(maxlen=64)          # instants des interruptions signalées par Windows
         self._last = 0.0
+        self._mon_gain = 1.0
         self.lock_raw = True
         self.eco = False
         self.sleeping = False
@@ -242,6 +243,14 @@ class VoiceEngine:
 
     def set_monitor(self, on):
         self.s.monitor = on
+
+    def set_monitor_volume(self, v):
+        self.s.monitor_volume = float(v)
+
+    def _own_voice(self, voice):
+        """Ta voix pour le casque. Le volume glisse sur un bloc : pas de clic en bougeant le curseur."""
+        old, self._mon_gain = self._mon_gain, self.s.monitor_volume
+        return voice * np.linspace(old, self._mon_gain, len(voice), dtype="float32")
 
     def set_input_gain(self, db):
         self.s.input_gain_db = float(db)
@@ -409,7 +418,7 @@ class VoiceEngine:
 
     def _carry_changes(self, before, s, rvc):
         """Reprend les curseurs bougés pendant le chargement de la nouvelle voix."""
-        for k in ("monitor", "input_gain_db", "sound_volume", "threshold", "rms_mix_rate", "trim_db",
+        for k in ("monitor", "monitor_volume", "input_gain_db", "sound_volume", "threshold", "rms_mix_rate", "trim_db",
                   "pitch", "formant", "index_rate"):
             if getattr(self.s, k) != getattr(before, k):
                 setattr(s, k, getattr(self.s, k))
@@ -628,7 +637,7 @@ class VoiceEngine:
             chunk = self._mon_buf[:n]
             self._mon_buf = self._mon_buf[n:]
         out = np.zeros(frames, dtype="float32")
-        out[:n] = chunk * self.s.monitor_volume
+        out[:n] = chunk * 0.8
         outdata[:] = np.repeat(out[:, None], self.mon_ch, axis=1)
 
     # ------------------------------------------------------ boucle audio
@@ -775,7 +784,10 @@ class VoiceEngine:
         if self.monitor_stream is not None:
             mon = None
             if s.monitor:
-                mon = out if s.sound_to_monitor else self.master.headphones(voice)
+                mon = self._own_voice(voice)
+                if sounds is not None and s.sound_to_monitor:
+                    mon = mon + sounds
+                mon = self.master.headphones(mon)
             elif sounds is not None and s.sound_to_monitor:
                 mon = self.master.headphones(sounds)
             if mon is not None and not self.panic:

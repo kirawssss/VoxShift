@@ -154,6 +154,23 @@ play(v, x)
 assert v.master.suggested_trim(5) is None
 assert np.abs(v.master.headphones(np.full(4800, 2.5, "f"))).max() < 0.981
 
+# volume du retour : le casque seulement, sans saut, sortie identique
+results = []
+for gain in (1.0, 0.25, 0.0, 2.0):
+    v = engine()
+    v.monitor_stream, v.s.monitor, heard = object(), True, []
+    v._monitor_push = heard.append
+    v.set_monitor_volume(gain)
+    results.append((play(v, 0.3 * x), np.concatenate(heard)))
+n = v.block_frame
+assert all(np.array_equal(sent, results[0][0]) for sent, _ in results)
+assert np.allclose(results[1][1][n * 2:], results[0][1][n * 2:] * 0.25, atol=1e-3)
+assert not results[2][1][n * 2:].any() and np.abs(results[3][1]).max() < 0.981
+v = engine()
+v._mon_gain, v.s.monitor_volume = 1.0, 0.0
+ramp = v._own_voice(np.ones(4800, "f"))
+assert ramp[0] == 1 and ramp[-1] == 0 and np.abs(np.diff(ramp)).max() < 0.001
+
 # voix coupée : le volume propre à la voix ne touche pas la vraie voix
 v = engine()
 v.lock_raw = False

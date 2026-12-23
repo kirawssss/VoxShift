@@ -62,6 +62,13 @@ with tempfile.TemporaryDirectory() as d:
     for on in (True, False):
         w.studio.hear.click() if w.studio.hear.isChecked() != on else None
         assert w.c_mon.isChecked() == on and w.engine.s.monitor == on
+    w.s_mon.setValue(40)
+    assert w.engine.s.monitor_volume == 0.4
+    w.save_cfg()
+    w.s_mon.setValue(100)
+    w.cfg = w.load_cfg()
+    w.apply_cfg()
+    assert w.s_mon.value() == 40, "volume du retour gardé"
     w.on_action("panic")
     assert w.engine.panic and w.overlay.panic
     w.on_action("panic")
