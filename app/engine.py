@@ -189,6 +189,7 @@ class VoiceEngine:
         self.master = Master(48000)
         self.panic = False                    # coupe voix et sons, quoi que fasse le moteur
         self.late = deque(maxlen=64)          # instants des blocs calculés trop tard
+        self.gaps = deque(maxlen=64)          # instants des interruptions signalées par Windows
         self._last = 0.0
         self.lock_raw = True
         self.eco = False
@@ -225,7 +226,7 @@ class VoiceEngine:
             self.rvc.change_formant(self.s.formant)
 
     def set_index_rate(self, v):
-        self.s.index_rate = float(v) if self.s.model and self.s.model.index else 0.0
+        self.s.index_rate = float(v) if self.switching or (self.s.model and self.s.model.index) else 0.0
         if self.rvc and not self.switching:
             self.rvc.change_index_rate(self.s.index_rate)
 
@@ -315,6 +316,7 @@ class VoiceEngine:
         self._raw_take = []
         self._rec_wanted = False
         self.late.clear()
+        self.gaps.clear()
         self.history.clear()
         self._last = 0.0
         self._ema = self.quiet_s = 0.
@@ -335,26 +337,43 @@ class VoiceEngine:
             raise RuntimeError("Moins de 900 Mo de mémoire graphique libre.")
         new = self._load_rvc(s, self.rvc)
         if self.running:
-            self._wait_quiet(6.0)                    # la préparation coupe le son un instant : entre deux phrases
-            with self._gpu:
-                self._warm(new)
+            self._warm_in_silence(new, 6.0)
         self.spare = (model, new)
 
-    def _wait_quiet(self, limit):
-        """Attend un petit silence au micro, au plus « limit » secondes."""
+    def _is_quiet(self):
+        return self.in_level_db < max(-50, self.s.threshold)
+
+    def _warm_in_silence(self, rvc, limit):
+        """La préparation coupe le son un instant : seulement entre deux phrases.
+        Sans silence, la voix reste en mémoire et sera préparée au moment du changement."""
         end, quiet = time.monotonic() + limit, 0
-        while time.monotonic() < end and quiet < 3:
-            quiet = quiet + 1 if self.in_level_db < max(-50, self.s.threshold) else 0
+        while self.running and time.monotonic() < end:
+            quiet = quiet + 1 if self._is_quiet() else 0
+            if quiet >= 3:
+                with self._gpu:
+                    if self.running and self._is_quiet():       # la parole a pu reprendre entre-temps
+                        self._warm(rvc)
+                        return True
+                quiet = 0
             time.sleep(self.s.block_time)
+        return False
 
     def _output_resampler(self, rvc):
-        """Garde le même tant que la fréquence ne change pas : ses CUDA Graphs restent valables."""
+        """Gardé avec sa voix : les CUDA Graphs déjà préparés restent valables."""
         if rvc.tgt_sr == self.samplerate:
             return None
-        if self.resampler2 is not None and self.resampler2.orig_freq == rvc.tgt_sr:
-            return self.resampler2
-        return tat.Resample(orig_freq=rvc.tgt_sr, new_freq=self.samplerate,
-                            dtype=torch.float32).to(self.config.device)
+        for rs in (getattr(rvc, "out_resampler", None), self.resampler2):
+            if rs is not None and (rs.orig_freq, rs.new_freq) == (rvc.tgt_sr, self.samplerate):
+                break
+        else:
+            rs = tat.Resample(orig_freq=rvc.tgt_sr, new_freq=self.samplerate,
+                              dtype=torch.float32).to(self.config.device)
+        rvc.out_resampler = rs
+        return rs
+
+    def _warm_state(self, rvc):
+        return (self.input_wav_res.shape[0], self.block_frame_16k, self.return_length,
+                rvc.formant_shift, self.s.f0method, self.samplerate)
 
     def _warm(self, rvc):
         """Prépare un modèle avec le contexte en cours, sans toucher aux tampons du direct.
@@ -367,14 +386,11 @@ class VoiceEngine:
             run_cuda_graph(rs, "realtime-output-resample", lambda a: rs(a), y)
         if self.config.device.type == "cuda":
             torch.cuda.synchronize(self.config.device)
-        rvc.warm_key = (self.input_wav_res.shape[0], self.block_frame_16k, self.return_length,
-                        rvc.formant_shift, self.s.f0method, self.samplerate)
+        rvc.warm_key = self._warm_state(rvc)
         return rs
 
     def _is_warm(self, rvc):
-        return getattr(rvc, "warm_key", None) == (
-            self.input_wav_res.shape[0], self.block_frame_16k, self.return_length,
-            rvc.formant_shift, self.s.f0method, self.samplerate)
+        return getattr(rvc, "warm_key", None) == self._warm_state(rvc)
 
     @staticmethod
     def _inherit_pitch(new, old):
@@ -386,10 +402,22 @@ class VoiceEngine:
         new.cache_pitch[:] = coarse
         new.cache_pitchf[:] = f0
 
+    def _carry_changes(self, before, s, rvc):
+        """Reprend les curseurs bougés pendant le chargement de la nouvelle voix."""
+        for k in ("monitor", "input_gain_db", "sound_volume", "threshold", "rms_mix_rate", "trim_db",
+                  "pitch", "formant", "index_rate"):
+            if getattr(self.s, k) != getattr(before, k):
+                setattr(s, k, getattr(self.s, k))
+        if not s.model.index:
+            s.index_rate = 0.0
+        rvc.change_key(s.pitch)
+        rvc.change_formant(s.formant)
+        rvc.change_index_rate(s.index_rate)
+
     def switch_model(self, model: VoiceModel, preset=None):
         """Change de voix en gardant le contexte : le début de la nouvelle voix se fond
         dans la fin de l'ancienne. Seul un modèle jamais préparé coupe le son un court instant."""
-        s = copy.copy(self.s)
+        before, s = copy.copy(self.s), copy.copy(self.s)
         s.model = model
         if preset:
             for k, v in preset.items():
@@ -408,6 +436,7 @@ class VoiceEngine:
             else:
                 new = self._load_rvc(s, self.rvc)
             with self._gpu:
+                self._carry_changes(before, s, new)
                 old = self.rvc
                 if self.running:
                     rs = self._output_resampler(new) if self._is_warm(new) else self._warm(new)
@@ -478,6 +507,8 @@ class VoiceEngine:
                 self._process(fake, out, mix=False)
             if self.config.device.type == "cuda":
                 torch.cuda.synchronize(self.config.device)
+            self.rvc.out_resampler = self.resampler2
+            self.rvc.warm_key = self._warm_state(self.rvc)
         except Exception:
             traceback.print_exc()
         finally:
@@ -594,6 +625,7 @@ class VoiceEngine:
     def _callback(self, indata, outdata, frames, times, status):
         if status:
             self.drop_count += 1
+            self.gaps.append(time.monotonic())
         if not self._gpu.acquire(blocking=False):
             outdata[:] = 0                       # préparation d'une voix en cours
             n = min(frames, self.samplerate // 100)
@@ -633,7 +665,6 @@ class VoiceEngine:
             indata = self.aec.process(indata)
         if mix:
             self.scope = peaks(indata)
-            self.master.mute = self.panic
             if np.max(np.abs(indata)) > .995:
                 self.clip_count += 1
         if s.input_gain_db:
@@ -654,10 +685,11 @@ class VoiceEngine:
                     self.rms_buffer.fill(0)
                 self.sleeping = True
                 effects = self._mix_sounds(len(indata)) if self._sounds else None
+                self.master.mute = self.panic
                 outdata[:] = self.master.output(np.zeros(len(indata), dtype="float32")
                                                 if effects is None else effects)[:, None]
                 if effects is not None and self.monitor_stream and s.sound_to_monitor and not self.panic:
-                    self._monitor_push(effects)
+                    self._monitor_push(self.master.headphones(effects))
                 return
         self.sleeping = False
         if s.threshold > -60:
@@ -725,16 +757,17 @@ class VoiceEngine:
             return
         sounds = self._mix_sounds(voice.shape[0]) if self._sounds else None
         self.master.trim_db = s.trim_db if vc else 0
-        voice = self.master.voice(voice)
+        voice = self.master.voice(voice, measure=vc)
+        self.master.mute = self.panic         # relu au dernier moment : le calcul a pu durer
         out = self.master.output(voice if sounds is None else voice + sounds)
         outdata[:] = out[:, None]
 
         if self.monitor_stream is not None:
             mon = None
             if s.monitor:
-                mon = out if s.sound_to_monitor else np.clip(voice, -.98, .98)
+                mon = out if s.sound_to_monitor else self.master.headphones(voice)
             elif sounds is not None and s.sound_to_monitor:
-                mon = sounds
+                mon = self.master.headphones(sounds)
             if mon is not None and not self.panic:
                 self._monitor_push(mon)
 

@@ -61,6 +61,7 @@ class Master:
     def __init__(self, sr):
         self.sr = sr
         self.limiter = Limiter(sr)
+        self._phones = Limiter(sr)
         self.trim_db = 0.0
         self.mute = False
         self.reopen = False      # reprendre en fondu après une interruption
@@ -68,10 +69,14 @@ class Master:
         self._open = 1.0
         self._speech = deque(maxlen=400)
 
-    def voice(self, x):
-        """Volume propre à la voix choisie. Mesure aussi son niveau quand elle parle."""
+    def headphones(self, x):
+        """Retour casque séparé de la sortie : même protection contre la saturation."""
+        return self._phones.process(x)
+
+    def voice(self, x, measure=True):
+        """Volume propre à la voix choisie. Mesure aussi le niveau de la voix transformée."""
         rms = float(np.sqrt(np.mean(np.square(x)))) if x.size else 0.0
-        if rms > 0.003:
+        if measure and rms > 0.003:
             self._speech.append(rms * rms)
         goal = float(10 ** (self.trim_db / 20))
         old, self._gain = goal if self._gain is None else self._gain, goal

@@ -217,6 +217,10 @@ class Wave(QWidget):
             col, txt = "#cababf", "○   EN VEILLE"
         elif e.panic:
             col, txt = "#ff8a94", "●   TOUT COUPÉ"
+        elif e.switching:
+            col, txt = "#fbbf24", "●   CHANGEMENT DE VOIX"
+        elif sum(time.monotonic() - t < 10 for t in tuple(e.gaps)) >= 2:
+            col, txt = "#fbbf24", "●   EN DIRECT   ·   COUPURES DÉTECTÉES"
         elif sum(time.monotonic() - t < 10 for t in tuple(e.late)) >= 2:
             col, txt = "#fbbf24", "●   EN DIRECT   ·   RETARDS DÉTECTÉS"
         else:

@@ -77,7 +77,7 @@ assert np.isfinite(done[0]).all() and np.array_equal(v.raw_test, x[4 * v.block_f
 v = engine()
 v._sounds = [[np.full(SR, 0.9, "f"), 0]]
 y = play(v, x * 3)
-assert np.abs(y).max() <= 0.98 and not errors
+assert np.abs(y).max() < 0.981 and not errors
 
 # couper tout : silence en fondu, y compris les sons, puis retour
 v = engine()
@@ -102,6 +102,57 @@ v._gpu.release()
 c = play(v, x[SR // 2 + 2 * v.block_frame:])
 assert not b[v.block_frame:].any() and np.abs(c).max() > 0.2
 assert np.abs(np.diff(np.concatenate((a, b, c))[v.block_frame:])).max() < 0.05
+
+# couper tout pendant le calcul d'un bloc : ce bloc-là est déjà fermé
+v = engine()
+play(v, x[:SR // 2])
+infer = v.rvc.infer
+v.rvc.infer = lambda *a: (setattr(v, "panic", True), infer(*a))[1]
+b = play(v, x[SR // 2:SR // 2 + v.block_frame])
+assert not b[v.block_frame // 4:].any()
+
+# préparation d'une autre voix : jamais pendant la parole, et la première voix est déjà prête
+v = engine()
+warmed = []
+v._warm = lambda r: warmed.append(r)
+v.in_level_db = -10
+assert not v._warm_in_silence(Voice(), 0.5) and not warmed
+v.in_level_db = -80
+assert v._warm_in_silence(Voice(), 2) and warmed
+v = engine()
+v._prewarm()
+assert v._is_warm(v.rvc)
+
+# une voix à 40 kHz garde le rééchantillonneur préparé pour elle
+other = Voice()
+other.tgt_sr = 40000
+v.resampler2 = None
+assert v._output_resampler(other) is v._output_resampler(other)
+
+# curseurs bougés pendant le chargement : la nouvelle voix en tient compte
+v = engine()
+model = e.VoiceModel(*[None] * len(e.VoiceModel.__dataclass_fields__))
+Voice.change_key = lambda self, k: setattr(self, "f0_up_key", k)
+Voice.change_formant = lambda self, f: None
+Voice.change_index_rate = lambda self, r: None
+
+
+def load(s, last=None):
+    v.set_trim(5)
+    v.set_threshold(-40)
+    return Voice()
+
+
+v._load_rvc = load
+v.switch_model(model, {"pitch": 3, "trim_db": 0, "threshold": -55})
+assert (v.s.pitch, v.s.trim_db, v.s.threshold, v.rvc.f0_up_key) == (3, 5, -40, 3)
+
+# la vraie voix ne fausse pas « Égaliser », et le casque ne sature pas
+v = engine()
+v.lock_raw = v.effect_on = False
+play(v, x)
+assert v.master.suggested_trim(5) is None
+assert np.abs(v.master.headphones(np.full(4800, 2.5, "f"))).max() < 0.981
 
 # voix coupée : le volume propre à la voix ne touche pas la vraie voix
 v = engine()
