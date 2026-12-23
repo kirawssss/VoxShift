@@ -260,6 +260,15 @@ class Studio:
         self.panic_btn.setToolTip("Coupe immédiatement la voix et les sons, même pendant un changement de voix")
         self.panic_btn.toggled.connect(self.panic)
         bottom.addWidget(self.panic_btn)
+        self.hear = QPushButton("M'entendre")
+        self.hear.setObjectName("hear")
+        self.hear.setCheckable(True)
+        self.hear.setToolTip("Entendre ta voix transformée dans ton casque. Les autres t'entendent dans les deux cas.")
+        self.hear.toggled.connect(w.c_mon.setChecked)
+        self.hear.clicked.connect(lambda _: w.save_cfg())
+        w.c_mon.toggled.connect(self.hearing)
+        self.hearing(w.c_mon.isChecked())
+        bottom.addWidget(self.hear)
         bottom.addWidget(w.test_btn)
         bottom.addStretch()
         bottom.addWidget(w.start_btn)
@@ -282,6 +291,9 @@ class Studio:
         w.status.setText("Voix et sons coupés." if on else "Son réactivé.")
         self.wave.update()
         w.update_overlay()
+
+    def hearing(self, on):
+        self.hear.setChecked(on)
 
     def quick(self, name, source, text):
         """Petit curseur de l'accueil, relié à celui de la page Micro et voix."""

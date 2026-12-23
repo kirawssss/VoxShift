@@ -59,6 +59,9 @@ with tempfile.TemporaryDirectory() as d:
     assert w.s_vol.value() == 0
     w.voice_list.setCurrentRow(3)
     assert w.s_vol.value() == 4 and w.preset_values()["trim_db"] == 4
+    for on in (True, False):
+        w.studio.hear.click() if w.studio.hear.isChecked() != on else None
+        assert w.c_mon.isChecked() == on and w.engine.s.monitor == on
     w.on_action("panic")
     assert w.engine.panic and w.overlay.panic
     w.on_action("panic")

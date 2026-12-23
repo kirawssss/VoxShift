@@ -34,6 +34,8 @@ QPushButton#start:hover,QPushButton#boost:hover {border-color:rgba(255,255,255,6
 QPushButton#start:disabled,QPushButton#boost:disabled {color:#8a8da3;background:rgba(255,255,255,4%);border-color:rgba(255,255,255,7%);}
 QPushButton#fx {font-size:13px;padding:11px 14px;}
 QPushButton#fx[on="true"] {background:rgba(55,216,176,17%);border-color:rgba(115,234,208,40%);color:#8ff0da;}
+QPushButton#hear {padding:11px 14px;}
+QPushButton#hear:checked {background:rgba(55,216,176,17%);border-color:rgba(115,234,208,40%);color:#8ff0da;}
 QPushButton#panic {padding:11px 14px;}
 QPushButton#panic:checked {background:#8c2a38;border-color:#d2566c;color:white;}
 QPushButton#snd {background:rgba(255,255,255,6%);border:1px solid rgba(255,255,255,11%);border-radius:16px;}
