@@ -203,6 +203,7 @@ class VoiceEngine:
         self.sound_pitch = 0
         self.sound_echo = False
         self.spare = None
+        self.spare_chosen = False             # préchargée par l'utilisateur : ne pas la remplacer
         self._ema = 0.0
         self.in_level_db = -90.0           # niveau du micro après gain (pour le vumètre)
 
@@ -333,12 +334,16 @@ class VoiceEngine:
         self.spare = None
         if not self.rvc or self.s.model == model:
             raise RuntimeError("Démarre la voix et choisis une seconde voix.")
-        if self.config.device.type == "cuda" and torch.cuda.mem_get_info()[0] < 900*1024**2:
+        if not self._room():
             raise RuntimeError("Moins de 900 Mo de mémoire graphique libre.")
         new = self._load_rvc(s, self.rvc)
         if self.running:
             self._warm_in_silence(new, 6.0)
-        self.spare = (model, new)
+        self.spare, self.spare_chosen = (model, new), True
+
+    def _room(self):
+        """Assez de mémoire graphique pour garder une seconde voix sans gêner le jeu."""
+        return self.config.device.type != "cuda" or torch.cuda.mem_get_info()[0] >= 900 * 1024 ** 2
 
     def _is_quiet(self):
         return self.in_level_db < max(-50, self.s.threshold)
@@ -444,8 +449,13 @@ class VoiceEngine:
                         self._inherit_pitch(new, old)
                     self.resampler2 = rs
                     self.master.new_voice()
+                previous = (self.s.model, old)
                 self.rvc = new
                 self.s = s
+            # la voix quittée reste prête : y revenir est immédiat
+            if (self.running and old is not None and previous[0] != model
+                    and not (self.spare and self.spare_chosen) and self._room()):
+                self.spare, self.spare_chosen = previous, False
         finally:
             self.switching = False
 
