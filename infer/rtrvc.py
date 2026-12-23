@@ -254,12 +254,15 @@ class RVC:
                     delta = np.sqrt(np.mean(np.diff(npy,axis=0,prepend=npy[:1])**2,axis=1))
                     strength = np.clip(delta/(np.median(delta)+1e-5)-1,0,1)
                     blend = torch.from_numpy((blend*(1-.45*strength))[:,None]).to(self.device)
-                if (ix >= 0).all():
-                    weight = np.square(1 / np.maximum(score, 1e-8))
-                    weight /= weight.sum(axis=1, keepdims=True)
-                    npy = np.sum(
-                        self.big_npy[ix] * np.expand_dims(weight, axis=2), axis=1
+                # un petit groupe peut donner moins de 8 voisins (-1) : on garde ceux qui existent
+                found = ix >= 0
+                if found.any():
+                    weight = np.square(1 / np.maximum(score, 1e-8)) * found
+                    total = weight.sum(axis=1, keepdims=True)
+                    near = np.sum(
+                        self.big_npy[ix] * np.expand_dims(weight / np.where(total > 0, total, 1), axis=2), axis=1
                     )
+                    npy = np.where(total > 0, near, npy).astype("float32")
                     if self.config.is_half:
                         npy = npy.astype("float16")
                     feats[0][skip_head // 2 :] = (
