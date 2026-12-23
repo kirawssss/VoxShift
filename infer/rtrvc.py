@@ -219,6 +219,8 @@ class RVC:
         f0 *= pow(2, f0_up_key / 12)
         return self.get_f0_post(f0)
 
+    edge = 2560           # 160 ms de suite en miroir : sinon la voix faiblit au bout de chaque bloc
+
     def infer(
         self,
         input_wav,
@@ -231,10 +233,11 @@ class RVC:
         self.infer_count += 1
         t1 = ttime()
         with torch.no_grad():
+            heard = torch.cat((input_wav, input_wav[-self.edge :].flip(0)))
             if self.config.is_half:
-                feats = input_wav.half().view(1, -1)
+                feats = heard.half().view(1, -1)
             else:
-                feats = input_wav.float().view(1, -1)
+                feats = heard.float().view(1, -1)
             padding_mask = torch.BoolTensor(feats.shape).to(self.device).fill_(False)
             feats = extract_hubert_features(
                 self.model,
@@ -242,6 +245,7 @@ class RVC:
                 self.version,
                 padding_mask=padding_mask,
             )
+            feats = feats[:, : input_wav.shape[0] // 320]
             feats = torch.cat((feats, feats[:, -1:, :]), 1)
         t2 = ttime()
         try:

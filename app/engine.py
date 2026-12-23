@@ -132,6 +132,32 @@ def gpu_name():
 
 
 # ------------------------------------------------------------------- moteur
+class NoiseProfile:
+    """Bruit de fond appris dans les silences : la voix n'est jamais prise pour du bruit."""
+    CHUNKS, HISTORY = 10, 150                # 1 s de bruit choisie parmi les 15 dernières secondes
+    LOUDEST = 0.01                           # -40 dB : au-delà, c'est sûrement encore de la voix
+
+    def __init__(self, sr):
+        self.n = sr // 10
+        self.level = 0.0
+        self.chunks = deque(maxlen=self.HISTORY)
+
+    def add(self, x):
+        for i in range(0, len(x) - self.n + 1, self.n):
+            c = x[i:i + self.n]
+            self.chunks.append((float(np.sqrt(np.mean(c * c))), c.copy()))
+
+    def get(self):
+        """Une seconde de bruit seul, ou None tant qu'il n'y a pas eu assez de silence."""
+        if len(self.chunks) < self.CHUNKS:
+            return None
+        quiet = sorted(self.chunks, key=lambda c: c[0])[:self.CHUNKS]
+        if quiet[-1][0] >= self.LOUDEST:
+            return None
+        self.level = quiet[self.CHUNKS // 2][0]
+        return np.concatenate([c for _, c in quiet])
+
+
 def soft_gate(audio, history, hop, threshold):
     """Fenêtres de 40 ms, transition de 6 dB et fondu de 10 ms entre mesures."""
     x = np.concatenate((history, audio))
@@ -512,6 +538,7 @@ class VoiceEngine:
         else:
             self.resampler2 = None
         self.master = Master(self.samplerate)
+        self.noise = NoiseProfile(self.samplerate)
         self.tg = TorchGate(sr=self.samplerate, n_fft=4 * self.zc, prop_decrease=0.9).to(dev)
         self._snd_cache.clear()
 
@@ -692,6 +719,8 @@ class VoiceEngine:
         if mix:
             peak = float(np.max(np.abs(indata))) if indata.size else 0.0
             self.in_level_db = 20 * np.log10(peak + 1e-6)
+            if s.noise_in:
+                self.noise.add(indata)
         if mix and self._rec is not None:
             self._raw_take.append(indata.copy())
         if mix and self.eco and vc and self._rec is None:
@@ -721,8 +750,14 @@ class VoiceEngine:
 
         if s.noise_in:
             self.input_wav_denoise[:-self.block_frame] = self.input_wav_denoise[self.block_frame:].clone()
-            iw = self.input_wav[-self.sola_buffer_frame - self.block_frame:]
-            iw = self.tg(iw.unsqueeze(0), self.input_wav.unsqueeze(0)).squeeze(0)
+            before = 10 * self.zc             # ce qui précède : le début du bloc est traité comme le milieu
+            iw = self.input_wav[-self.sola_buffer_frame - self.block_frame - before:]
+            noise = self.noise.get() if mix else np.zeros(self.samplerate, dtype="float32")
+            if noise is not None:
+                size = iw.shape[0]
+                iw = torch.cat((iw, iw[-before:].flip(0)))       # suite en miroir : la fin aussi
+                iw = self.tg(iw.unsqueeze(0), torch.from_numpy(noise).to(dev).unsqueeze(0)).squeeze(0)[:size]
+            iw = iw[before:].clone()
             iw[:self.sola_buffer_frame] *= self.fade_in_window
             iw[:self.sola_buffer_frame] += self.nr_buffer * self.fade_out_window
             self.input_wav_denoise[-self.block_frame:] = iw[:self.block_frame]
@@ -757,6 +792,14 @@ class VoiceEngine:
             rms1 = rms_envelope(iw[:n], self.zc, n)
             rms2 = rms_envelope(infer_wav, self.zc, n).clamp_min(1e-3)
             infer_wav *= torch.pow(rms1 / rms2, 1.0 - s.rms_mix_rate)
+
+        if vc and s.noise_in and mix and self.noise.level > 1e-5:
+            # l'IA « parle » aussi sur le bruit : on ferme quand il ne reste rien après l'anti-bruit
+            n = infer_wav.shape[0]
+            left = rms_envelope(base[self.extra_frame:][:n], self.zc, n) / self.noise.level
+            left = F.max_pool1d(left[None, None], 12 * self.zc + 1, 1, 6 * self.zc)[0, 0]   # garde les fins de mots
+            gate = ((left - 0.35) / 0.45).clamp(0, 1)
+            infer_wav = infer_wav * (gate * gate * (3 - 2 * gate))
 
         conv_input = infer_wav[None, None, :self.sola_buffer_frame + self.sola_search_frame]
         cor_nom = F.conv1d(conv_input, self.sola_buffer[None, None, :])

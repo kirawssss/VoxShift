@@ -171,6 +171,23 @@ v._mon_gain, v.s.monitor_volume = 1.0, 0.0
 ramp = v._own_voice(np.ones(4800, "f"))
 assert ramp[0] == 1 and ramp[-1] == 0 and np.abs(np.diff(ramp)).max() < 0.001
 
+# anti-bruit : une voyelle tenue garde un volume stable, le bruit seul ne sort pas
+rng = np.random.default_rng(0)
+t = np.arange(6 * SR) / SR
+hum = rng.normal(0, 0.002, t.size)
+held = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 20)) * 0.08 * ((t > 1.5) & (t < 5))
+v = engine()
+v.s.noise_in, v.eco = True, False
+v.rvc.infer = lambda *a: v.input_wav_denoise[v.extra_frame:].clone()
+b = play(v, (held + hum).astype("f"))
+level = 20 * np.log10(np.sqrt(np.mean(b[2 * SR:int(4.8 * SR)].reshape(-1, SR // 50) ** 2, axis=1)))
+assert np.ptp(level) < 1.4, "le volume tremble"
+assert np.abs(b[int(5.4 * SR):]).max() < 1e-4, "du bruit seul est transformé en voix"
+assert e.NoiseProfile(SR).get() is None
+loud = e.NoiseProfile(SR)
+loud.add(np.full(2 * SR, 0.1, "f"))
+assert loud.get() is None, "de la voix ne sert jamais de modèle de bruit"
+
 # voix coupée : le volume propre à la voix ne touche pas la vraie voix
 v = engine()
 v.lock_raw = False

@@ -1,6 +1,6 @@
 import torch
 from infer.rmvpe import STFT
-from torch.nn.functional import conv1d, conv2d
+from torch.nn.functional import conv1d, conv2d, pad
 from typing import Union, Optional
 from .utils import linspace, temperature_sigmoid, amp_to_db
 
@@ -260,10 +260,12 @@ class TorchGate(torch.nn.Module):
 
         # Smooth signal mask with 2D convolution
         if self.smoothing_filter is not None:
+            # bords prolongés dans le temps : sinon le son baisse au début et à la fin de chaque bloc
+            f, t = self.smoothing_filter.shape[-2:]
+            sig_mask = pad(sig_mask.unsqueeze(1), ((t - 1) // 2, t // 2, 0, 0), mode="replicate")
             sig_mask = conv2d(
-                sig_mask.unsqueeze(1),
+                pad(sig_mask, (0, 0, (f - 1) // 2, f // 2)),
                 self.smoothing_filter.to(sig_mask.dtype),
-                padding="same",
             )
 
         # Apply signal mask to STFT magnitude and phase components
