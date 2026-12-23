@@ -9,6 +9,7 @@ from collections import deque
 
 from PySide6.QtCore import Qt, QTimer, QSize
 from PySide6.QtWidgets import (
+    QSlider,
     QApplication,
     QWidget,
     QLabel,
@@ -161,6 +162,9 @@ class Studio:
         self.key = QLineEdit(self.cfg.get("key", "f6"))
         self.key.setMaximumWidth(110)
         self.key.editingFinished.connect(w.register_hotkeys)
+        self.panic_key = QLineEdit(self.cfg.get("panic_key", "ctrl+alt+m"))
+        self.panic_key.setMaximumWidth(130)
+        self.panic_key.editingFinished.connect(w.register_hotkeys)
         home = self.library()
         tools = self.tools()
         gaming = self.gaming(controls)
@@ -215,7 +219,7 @@ class Studio:
                 self.stack.addWidget(page)
         side.addStretch()
         side.addWidget(w.sub(eng.gpu_name().replace("NVIDIA GeForce ", "")))
-        side.addWidget(w.sub("Studio   /   " + VERSION))
+        side.addWidget(w.sub("Version " + VERSION))
         self.goto(0)
         w.status.setMaximumHeight(35)
         col.addWidget(w.status)
@@ -229,6 +233,12 @@ class Studio:
         self.mini.setFixedWidth(155)
         bottom.addWidget(self.mini)
         bottom.addWidget(w.fx_btn)
+        self.panic_btn = QPushButton("Couper tout")
+        self.panic_btn.setObjectName("panic")
+        self.panic_btn.setCheckable(True)
+        self.panic_btn.setToolTip("Coupe immédiatement la voix et les sons, même pendant un changement de voix")
+        self.panic_btn.toggled.connect(self.panic)
+        bottom.addWidget(self.panic_btn)
         bottom.addWidget(w.test_btn)
         bottom.addStretch()
         bottom.addWidget(w.lat_lbl)
@@ -243,6 +253,52 @@ class Studio:
         self.tray.activated.connect(
             lambda reason: self.restore() if reason == QSystemTrayIcon.Trigger else None
         )
+
+    def panic(self, on):
+        w = self.w
+        w.engine.panic = on
+        if on:
+            w.engine.stop_sounds()
+        self.panic_btn.setText("Réactiver le son" if on else "Couper tout")
+        w.status.setText("Voix et sons coupés." if on else "Son réactivé.")
+        self.wave.update()
+        w.update_overlay()
+
+    def quick(self, name, source, text):
+        """Petit curseur de l'accueil, relié à celui de la page Micro et voix."""
+        box, l = column()
+        l.setSpacing(4)
+        value = label("", "quickvalue")
+        l.addLayout(row(label(name, "sub"), None, value))
+        s = QSlider(Qt.Horizontal)
+        s.setRange(source.minimum(), source.maximum())
+        s.setAccessibleName(name)
+        s.setMinimumHeight(22)
+
+        def show(v):
+            s.setValue(v)
+            value.setText(text(v))
+
+        s.valueChanged.connect(source.setValue)
+        source.valueChanged.connect(show)
+        show(source.value())
+        l.addWidget(s)
+        return box
+
+    def level(self):
+        """Règle le volume de cette voix d'après ce qui vient d'être dit."""
+        w = self.w
+        if not w.engine.running or not w.engine.effect_on:
+            w.status.setText("Démarre la voix, parle quelques secondes, puis clique sur Égaliser.")
+            return
+        trim = w.engine.master.suggested_trim()
+        if trim is None:
+            w.status.setText("Parle encore quelques secondes, puis clique sur Égaliser.")
+            return
+        w.s_vol.setValue(trim)
+        w.save_cfg()
+        w.status.setText(f"Volume de cette voix réglé à {trim:+d} dB. Fais pareil avec les autres : "
+                         "elles auront toutes le même niveau.")
 
     def goto(self, i):
         self.heading.setText(self.pages[i])
@@ -270,6 +326,19 @@ class Studio:
         page, l = column()
         self.wave = Wave(self)
         l.addWidget(self.wave)
+        quick = QHBoxLayout()
+        quick.setSpacing(22)
+        for args in (
+            ("Hauteur", w.s_pitch, lambda v: f"{v:+d}"),
+            ("Formant", w.s_form, lambda v: f"{v / 10:+.1f}"),
+            ("Seuil silence", w.s_thr, lambda v: f"{v} dB"),
+            ("Volume", w.s_vol, lambda v: f"{v:+d} dB"),
+        ):
+            quick.addWidget(self.quick(*args), 1)
+        eq = button("Égaliser", self.level)
+        eq.setToolTip("Parle quelques secondes, puis clique : toutes tes voix auront le même volume")
+        quick.addWidget(eq)
+        l.addLayout(quick)
         self.find = QLineEdit()
         self.find.setClearButtonEnabled(True)
         self.find.setPlaceholderText("Rechercher une voix…")
@@ -471,12 +540,13 @@ class Studio:
         self.safe.toggled.connect(self.safety)
         self.hold.toggled.connect(self.hold_changed)
         self.eco = check("Économie pendant les silences", self.cfg.get("eco", True))
-        self.guard = check("Protéger les attaques et limiter les crêtes", self.cfg.get("guard", True))
+        self.guard = check("Protéger les consonnes", self.cfg.get("guard", True))
         self.auto = check("Mode jeu · adapter la taille du bloc à la charge", self.cfg.get("auto", False))
         self.eco.toggled.connect(self.safety)
         self.guard.toggled.connect(self.safety)
         g.addWidget(self.safe)
         g.addLayout(row(self.hold, self.key, None, "Roue   Ctrl + Alt + V"))
+        g.addLayout(row("Couper tout (voix et sons)", self.panic_key, None))
         g.addWidget(
             w.sub(
                 "Sans verrouillage, ta voix réelle est transmise hors maintien. En cas d’erreur du moteur, la sortie est coupée."
@@ -746,10 +816,8 @@ class Studio:
     def forget(self):
         self.sample = None
         if self.test_type:
-            self.w.engine._rec = None
             self.reset_test()
-        self.w.engine.raw_test = None
-        self.w.engine._raw_take = []
+        self.w.engine.cancel_test()
         sd.stop()
         self.result.setText("Prise effacée.")
 
@@ -1167,6 +1235,7 @@ class Studio:
             theme=self.theme.currentIndex(),
             hold=self.hold.isChecked(),
             key=self.key.text(),
+            panic_key=self.panic_key.text(),
             eco=self.eco.isChecked(),
             safe=self.safe.isChecked(),
             guard=self.guard.isChecked(),

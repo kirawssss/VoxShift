@@ -183,6 +183,8 @@ class Overlay(QWidget):
             col, txt = QColor("#f59e0b"), "CHARGEMENT…"
         elif not self.running:
             col, txt = QColor("#6b7280"), "VOIX : ARRÊTÉE"
+        elif getattr(self, "panic", False):
+            col, txt = QColor("#ef4444"), "TOUT COUPÉ"
         elif self.on:
             col, txt = QColor("#22c55e"), self.voice[:12]
         else:
@@ -348,7 +350,7 @@ class Main(QWidget):
         sounds = self.build_tab_sounds()
         perf = self.build_tab_perf()
         cc, cl = self.card("Contrôles en jeu")
-        self.start_btn = QPushButton("▶  DÉMARRER")
+        self.start_btn = QPushButton("▶︎  DÉMARRER")
         self.start_btn.setObjectName("start")
         self.start_btn.clicked.connect(self.start_stop)
         self.fx_btn = QPushButton()
@@ -441,10 +443,11 @@ class Main(QWidget):
         self.s_pitch = self.slider(g2, 0, "Hauteur", -24, 24, 0, lambda x: f"{int(x):+d}", e.set_pitch)
         self.s_index = self.slider(g2, 1, "Ressemblance (index)", 0, 100, 0.5,
                                    lambda x: f"{int(round(x * 100))}%", e.set_index_rate, 0.01)
-        self.s_rms = self.slider(g2, 2, "Volume du modèle", 0, 100, 0.3,
+        self.s_rms = self.slider(g2, 2, "Dynamique du modèle", 0, 100, 0.3,
                                  lambda x: f"{int(round(x * 100))}%", e.set_rms_mix, 0.01)
         self.s_thr = self.slider(g2, 3, "Seuil silence", -60, 0, -50, lambda x: f"{int(x)} dB", e.set_threshold)
         self.s_form = self.slider(g2, 4, "Formant", -20, 20, 0.0, lambda x: f"{x:+.1f}", e.set_formant, 0.1)
+        self.s_vol = self.slider(g2, 5, "Volume de la voix", -18, 9, 0, lambda x: f"{int(x):+d} dB", e.set_trim)
         sl.addLayout(g2)
         lay.addWidget(sc)
         lay.addStretch()
@@ -665,7 +668,7 @@ class Main(QWidget):
     def preset_values(self):
         return {"pitch": self.s_pitch.value(), "index_rate": self.s_index.value() / 100,
                 "rms_mix_rate": self.s_rms.value() / 100, "threshold": self.s_thr.value(),
-                "formant": self.s_form.value() / 10}
+                "formant": self.s_form.value() / 10, "trim_db": self.s_vol.value()}
 
     def store_preset(self):
         if self._cur_voice:
@@ -681,6 +684,7 @@ class Main(QWidget):
         self.s_rms.setValue(int(round(p.get("rms_mix_rate", 0.3) * 100)))
         self.s_thr.setValue(int(p.get("threshold", -50)))
         self.s_form.setValue(int(round(p.get("formant", 0) * 10)))
+        self.s_vol.setValue(int(p.get("trim_db", 0)))
         self._loading_preset = False
 
     # ============================================================ voix
@@ -881,7 +885,7 @@ class Main(QWidget):
         self.studio.loads.clear()
         self.studio.wave.update()
         self.start_btn.setEnabled(True)
-        self.start_btn.setText("■  ARRÊTER" if on else "▶  DÉMARRER")
+        self.start_btn.setText("■  ARRÊTER" if on else "▶︎  DÉMARRER")
         self.start_btn.setProperty("running", "true" if on else "false")
         restyle(self.start_btn)
         self.overlay.update_state(loading=False)
@@ -1031,13 +1035,15 @@ class Main(QWidget):
             except Exception:
                 bad.append(key)
         try:
+            if self.studio.panic_key.text().strip():
+                keyboard.add_hotkey(self.studio.panic_key.text().strip(),self.bridge.action.emit,args=("panic",))
             keyboard.add_hotkey("ctrl+alt+v",self.bridge.action.emit,args=("wheel",))
             if self.studio.hold.isChecked():
                 key=self.studio.key.text().strip()
                 keyboard.add_hotkey(key,self.bridge.action.emit,args=("down",))
                 keyboard.add_hotkey(key,self.bridge.action.emit,args=("up",),trigger_on_release=True)
         except Exception:
-            bad.append("Maintien / roue")
+            bad.append("Couper tout / maintien / roue")
         if bad:
             self.status.setText("Raccourci invalide : " + ", ".join(bad))
 
@@ -1052,6 +1058,8 @@ class Main(QWidget):
             self.engine.set_effect(act in ("enable","down"))
             self.update_fx_btn()
             self.update_overlay()
+        elif act=="panic":
+            self.studio.panic_btn.toggle()
         elif act=="wheel":
             self.studio.wheel()
         elif act == "fx":
@@ -1078,6 +1086,7 @@ class Main(QWidget):
             return
         m = self.current_model()
         self.overlay.lock_raw = self.engine.lock_raw
+        self.overlay.panic = self.engine.panic
         self.overlay.corner = self.ov_pos.currentText()
         self.overlay.update_state(running=self.engine.running, on=self.engine.effect_on,
                                   voice=m.name if m else "")

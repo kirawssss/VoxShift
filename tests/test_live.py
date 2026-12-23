@@ -1,0 +1,113 @@
+"""Chemin du direct sans carte graphique : test A/B, coupure, sons et préparation d'une voix."""
+
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import engine as e
+
+SR, errors = 48000, []
+e._Config = lambda: type("Cpu", (), dict(device=torch.device("cpu")))()
+
+
+class Voice:
+    """Fausse conversion : rend le micro tel quel, pour comparer brut et converti."""
+    tgt_sr, if_f0, f0_up_key, formant_shift, timings = SR, 0, 0, 0.0, None
+
+    def __init__(self):
+        self.cache_pitch = self.cache_pitchf = torch.zeros(1)
+
+    def infer(self, wav, block, head, length, method):
+        return v.input_wav[v.extra_frame:].clone()
+
+
+def engine():
+    v = e.VoiceEngine(on_error=errors.append)
+    v.s = e.Settings(noise_in=False, threshold=-60, rms_mix_rate=1.0, block_time=0.1)
+    v.rvc = Voice()
+    v._setup_buffers(SR)
+    v.device_latency, v.running = 0, True
+    return v
+
+
+def play(v, x):
+    out, n = [], v.block_frame
+    for i in range(0, len(x) - n + 1, n):
+        o = np.ones((n, 1), "f")
+        v._callback(x[i:i + n, None].copy(), o, n, None, None)
+        out.append(o[:, 0])
+    return np.concatenate(out)
+
+
+t = np.arange(SR * 2) / SR
+x = (0.3 * np.sin(2 * np.pi * 220 * t)).astype("f")
+
+# les deux prises du test A/B commencent au même bloc, même demandé pendant le calcul d'un bloc
+v = engine()
+done, original = [], v._process
+v.on_test_done = lambda audio, sr: done.append(audio)
+calls = []
+
+
+def process(*a, **k):
+    calls.append(1)
+    if len(calls) == 4:             # clic de l'utilisateur au milieu du bloc
+        inner = v._mix_sounds
+        v._sounds = [[np.zeros(10, "f"), 0]]
+
+        def click(n):
+            v.record_test(0.5)
+            v._mix_sounds = inner
+            return inner(n)
+
+        v._mix_sounds = click
+    return original(*a, **k)
+
+
+v._process = process
+play(v, x)
+assert done and len(done[0]) == len(v.raw_test) == SR // 2
+assert np.isfinite(done[0]).all() and np.array_equal(v.raw_test, x[4 * v.block_frame:4 * v.block_frame + SR // 2])
+
+# un cri et un son fort ensemble : ni clic, ni dépassement
+v = engine()
+v._sounds = [[np.full(SR, 0.9, "f"), 0]]
+y = play(v, x * 3)
+assert np.abs(y).max() <= 0.98 and not errors
+
+# couper tout : silence en fondu, y compris les sons, puis retour
+v = engine()
+a = play(v, x[:SR // 2])
+v.panic = True
+b = play(v, x[SR // 2:SR // 2 + v.block_frame])
+v._sounds = [[np.full(SR, 0.5, "f"), 0]]
+b = np.concatenate((b, play(v, x[SR // 2 + v.block_frame:SR])))
+v.stop_sounds()
+v.panic = False
+c = play(v, x[SR:])
+joined = np.concatenate((a, b, c))
+assert not b[v.block_frame:].any() and np.abs(c).max() > 0.2
+assert np.abs(np.diff(joined[v.block_frame:])).max() < 0.05, "la coupure ne doit pas claquer"
+
+# son occupé par la préparation d'une voix : fondu des deux côtés, puis reprise
+v = engine()
+a = play(v, x[:SR // 2])
+v._gpu.acquire()
+b = play(v, x[SR // 2:SR // 2 + 2 * v.block_frame])
+v._gpu.release()
+c = play(v, x[SR // 2 + 2 * v.block_frame:])
+assert not b[v.block_frame:].any() and np.abs(c).max() > 0.2
+assert np.abs(np.diff(np.concatenate((a, b, c))[v.block_frame:])).max() < 0.05
+
+# voix coupée : le volume propre à la voix ne touche pas la vraie voix
+v = engine()
+v.lock_raw = False
+v.effect_on = False
+v.s.trim_db = 9
+assert abs(np.abs(play(v, x)[SR:]).max() - 0.3) < 0.02
+assert not errors, errors
+print("Direct OK")

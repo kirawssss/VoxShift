@@ -52,6 +52,35 @@ with tempfile.TemporaryDirectory() as d:
     w.studio.only.setChecked(False)
     w.voice_list.setCurrentRow(3)
     assert w.current_model().name == w.models[3].name
+    # réglages de l'accueil reliés, volume mémorisé par voix
+    w.s_vol.setValue(4)
+    w.voice_list.setCurrentRow(1)
+    assert w.s_vol.value() == 0
+    w.voice_list.setCurrentRow(3)
+    assert w.s_vol.value() == 4 and w.preset_values()["trim_db"] == 4
+    w.on_action("panic")
+    assert w.engine.panic and w.overlay.panic
+    w.on_action("panic")
+    assert not w.engine.panic
+    if "--shots" in sys.argv:
+        import math, numpy as np
+        folder = Path(sys.argv[sys.argv.index("--shots") + 1])
+        w.resize(1220, 800)
+        w.studio.goto(0)
+        w.engine.history.extend((abs(math.sin(i / 9)) * (0.5 + 0.3 * math.sin(i)), abs(math.sin(i / 9 - 1)) * 0.6)
+                                for i in range(320))
+        for name, run in (("veille", False), ("direct", True)):
+            w.engine.running = run
+            app.processEvents()
+            w.studio.tick()
+            app.processEvents()
+            w.grab().save(str(folder / f"{name}.png"))
+        w.resize(960, 640)
+        app.processEvents()
+        w.studio.tick()
+        app.processEvents()
+        w.grab().save(str(folder / "petit.png"))
+        w.engine.running = False
     w.studio.hold.setChecked(True)
     w.on_action("down")
     assert w.engine.effect_on

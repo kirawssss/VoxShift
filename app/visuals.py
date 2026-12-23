@@ -1,6 +1,7 @@
 """Composants visuels natifs de VoxShift Studio."""
 
 import math
+import time
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QFont, QPixmap, QIcon
 from PySide6.QtWidgets import QWidget, QStyledItemDelegate, QStyle, QDialog, QPushButton
@@ -25,6 +26,8 @@ QPushButton#start {font-size:15px;background:#825cec;border-radius:11px;padding:
 QPushButton#start:hover {background:#9470fa;}
 QPushButton#fx {font-size:13px;padding:10px 12px;}
 QPushButton#fx[on="true"] {background:#12352f;border-color:#26524e;color:#73ead0;}
+QPushButton#panic:checked {background:#7c2531;border-color:#b8455a;color:white;}
+QLabel#quickvalue {color:#73ead0;font-weight:700;}
 QPushButton#boost {background:#7654da;font-size:14px;}
 QPushButton#boost:hover {background:#916ff8;}
 QPushButton:disabled {color:#777a91;background:#1f2130;}
@@ -187,16 +190,15 @@ class Wave(QWidget):
         g = QLinearGradient(0.36 * width, 0, width, 0)
         for k, col in [(0, "#7852e0"), (0.45, "#bca1ff"), (0.9, "#52e4c9")]:
             g.setColorAt(k, QColor(col))
-        for j in range(25):
+        if w.engine.running:
+            self.meters(p, int(width * 0.38), width - 22)
+        for j in range(0 if w.engine.running else 25):
             p.setOpacity(0.28 + j * 0.019)
             p.setPen(QPen(g, 1.15))
             line = QPainterPath()
             for i in range(151):
                 t = i / 150
                 amp = 6 + 46 * math.sin(math.pi * t) ** 2
-                if w.engine.running:
-                    arr = w.engine.scope
-                    amp *= 0.4 + min(1.25, abs(float(arr[int(t * (len(arr) - 1))])) * 6)
                 y = (
                     80
                     + amp * math.sin(t * 12 + j * 0.115) * (1 - 0.018 * j)
@@ -210,9 +212,18 @@ class Wave(QWidget):
                     line.moveTo(x, y)
             p.drawPath(line)
         p.setOpacity(1)
-        p.setPen(QColor("#cababf" if not w.engine.running else "#66eac5"))
+        e = w.engine
+        if not e.running:
+            col, txt = "#cababf", "○   EN VEILLE"
+        elif e.panic:
+            col, txt = "#ff8a94", "●   TOUT COUPÉ"
+        elif sum(time.monotonic() - t < 10 for t in tuple(e.late)) >= 2:
+            col, txt = "#fbbf24", "●   EN DIRECT   ·   RETARDS DÉTECTÉS"
+        else:
+            col, txt = "#66eac5", "●   EN DIRECT   ·   STABLE"
+        p.setPen(QColor(col))
         p.setFont(font(11, True))
-        p.drawText(24, 34, "●   EN DIRECT" if w.engine.running else "○   EN VEILLE")
+        p.drawText(24, 34, txt)
         p.setPen(QColor("#ffffff"))
         p.setFont(font(29, True))
         m = w.current_model()
@@ -229,6 +240,23 @@ class Wave(QWidget):
             f"Hauteur  {w.s_pitch.value():+d}      •      Index  {w.s_index.value() if m and m.index else 0} %",
         )
         p.end()
+
+
+    def meters(self, p, left, right):
+        """Le vrai son : micro en haut, sortie en bas, le plus récent à droite."""
+        data = tuple(self.st.w.engine.history)
+        step = 4
+        start = left + 62
+        shown = data[-((right - start) // step):]
+        p.setFont(font(11, True))
+        for lane, (name, color) in enumerate((("MICRO", "#bca1ff"), ("SORTIE", "#52e4c9"))):
+            mid = 47 + lane * 69
+            p.setPen(QColor(color))
+            p.drawText(left, mid + 4, name)
+            for i, pair in enumerate(shown):
+                h = max(1, round(min(1.0, float(pair[lane])) ** 0.55 * 27))
+                x = right - (len(shown) - i) * step
+                p.fillRect(x, mid - h, step - 1, 2 * h, QColor(color))
 
 
 class Wheel(QDialog):
