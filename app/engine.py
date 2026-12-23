@@ -141,14 +141,18 @@ class NoiseProfile:
         self.n = sr // 10
         self.level = 0.0
         self.chunks = deque(maxlen=self.HISTORY)
+        self.rest = np.zeros(0, dtype="float32")     # un bloc peut durer moins de 100 ms
 
     def add(self, x):
+        x = np.concatenate((self.rest, x))
+        self.rest = x[len(x) // self.n * self.n:].copy()
         for i in range(0, len(x) - self.n + 1, self.n):
             c = x[i:i + self.n]
             self.chunks.append((float(np.sqrt(np.mean(c * c))), c.copy()))
 
     def get(self):
         """Une seconde de bruit seul, ou None tant qu'il n'y a pas eu assez de silence."""
+        self.level = 0.0
         if len(self.chunks) < self.CHUNKS:
             return None
         quiet = sorted(self.chunks, key=lambda c: c[0])[:self.CHUNKS]
@@ -444,7 +448,8 @@ class VoiceEngine:
 
     def _carry_changes(self, before, s, rvc):
         """Reprend les curseurs bougés pendant le chargement de la nouvelle voix."""
-        for k in ("monitor", "monitor_volume", "input_gain_db", "sound_volume", "threshold", "rms_mix_rate", "trim_db",
+        for k in ("monitor", "monitor_volume", "input_gain_db", "sound_volume", "sound_to_monitor",
+                  "threshold", "rms_mix_rate", "trim_db",
                   "pitch", "formant", "index_rate"):
             if getattr(self.s, k) != getattr(before, k):
                 setattr(s, k, getattr(self.s, k))
@@ -660,6 +665,8 @@ class VoiceEngine:
 
     def _monitor_callback(self, outdata, frames, t, status):
         with self._mon_lock:
+            if self.panic:
+                self._mon_buf = self._mon_buf[:0]
             n = min(frames, self._mon_buf.shape[0])
             chunk = self._mon_buf[:n]
             self._mon_buf = self._mon_buf[n:]

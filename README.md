@@ -10,7 +10,14 @@ Ton micro ──► VoxShift (RTX) ──► CABLE Input ══► « CABLE Outp
 
 ---
 
-## Studio 1.6.0
+## VoxShift 2.0
+
+- **Nouvelle interface** : une carte par voix, plusieurs thèmes, et une onde qui montre ton micro et la voix envoyée.
+- **Changement de voix sans blanc** quand la voix est déjà prête. **Couper tout** (Ctrl + Alt + M) coupe la voix et les sons d'un coup.
+- **Égaliser** met toutes tes voix au même volume : parle quelques secondes avec une voix, puis clique dessus.
+- **M'entendre** et **Mon retour** : écoute-toi dans ton casque, au volume que tu veux. Les autres n'entendent aucune différence.
+- **Anti-bruit micro** refait : il apprend le bruit pendant tes silences, sans faire trembler ni baisser ta voix.
+- **Importer des fichiers** pour créer une voix à partir d'audios ou de vidéos que tu as déjà.
 
 - **Mes voix** propose les favoris, la recherche et les avatars. Ctrl + Alt + V ouvre la roue de sélection.
 - **Micro et voix** permet de comparer cinq secondes avant et après conversion. Pour calibrer, démarre le moteur puis parle pendant 15 secondes avec des pauses. Une référence vocale permet aussi d'estimer la hauteur et le formant.
@@ -49,7 +56,7 @@ Pour désinstaller : `Desinstaller VoxShift.bat` (tes voix, tes sons et tes rég
 VoxShift regarde s'il existe une nouvelle version au lancement, puis toutes les 6 heures. Il la télécharge en fond et
 l'installe quand tu fermes l'appli, ou tout de suite avec le bouton vert en haut. Si la nouvelle version ne démarre pas,
 l'ancienne est remise. Tes voix, tes sons, tes enregistrements et tes réglages ne sont jamais touchés.
-Pour désactiver : onglet **⚡ Latence**, carte « Mises à jour ».
+Pour désactiver : page **Performances**, carte « Mises à jour ».
 
 ## 2. Ajouter des voix
 
@@ -79,12 +86,12 @@ Clique sur **↻ Actualiser** dans l'appli pour les voir apparaître.
 6. Dans **OBS** : Source « Capture audio entrante » → **CABLE Output**.
    Retire ton vrai micro de la scène, sinon on entend les deux voix.
 
-7. Dans **Latence**, clique sur **Optimiser automatiquement**. Le test utilise la voix IA et tient compte des pics de calcul. Refais un essai en jeu si le son craque.
-8. Clique sur **🎧 Test : parle 5 s** : tu parles, puis tu t'entends avec la voix IA dans ton casque.
+7. Dans **Performances**, clique sur **Optimiser automatiquement**. Le test utilise la voix IA et tient compte des pics de calcul. Refais un essai en jeu si le son craque.
+8. Dans **Micro et voix**, clique sur **Test A/B · 5 s** : tu parles, puis tu t'entends avec la voix IA dans ton casque.
 
 ### Anti-écho casque (bêta)
 
-Dans **Audio**, coche **Anti-écho casque**, puis redémarre la voix. Utilise le même casque comme sortie multimédia Windows par défaut et comme sortie Discord. Choisis ton micro physique dans VoxShift, **CABLE Input** comme sortie VoxShift et **CABLE Output** comme entrée Discord.
+Dans **Micro et voix**, coche **Anti-écho casque**, puis redémarre la voix. Utilise le même casque comme sortie multimédia Windows par défaut et comme sortie Discord. Choisis ton micro physique dans VoxShift, **CABLE Input** comme sortie VoxShift et **CABLE Output** comme entrée Discord.
 
 L’application analyse en mémoire le son de la sortie Windows par défaut pour atténuer les fuites courtes du casque avant la conversion IA. Aucun son de référence n’est enregistré sur disque. Si la capture échoue, le micro reste transmis sans correction. Après un changement de périphérique, redémarre la voix. Le résultat dépend du casque et du routage.
 
@@ -96,8 +103,9 @@ Lors du remplacement d’une voix entraînée, les anciens fichiers du modèle s
 | Touche | Action |
 |---|---|
 | F8 | Voix IA ↔ vraie voix (ta vraie voix passe toujours par le câble) |
-| F9 / F7 | Voix suivante / précédente, environ 1 s de silence pendant le changement |
+| F9 / F7 | Voix suivante / précédente. Court silence seulement si la voix n'a pas encore été préparée |
 | F10 | Coupe tous les sons du soundboard |
+| Ctrl + Alt + M | Coupe tout, voix et sons |
 
 Chaque voix retient ses propres réglages (hauteur, ressemblance, etc.) :
 quand tu changes de voix, ses réglages reviennent tout seuls.
@@ -105,7 +113,7 @@ quand tu changes de voix, ses réglages reviennent tout seuls.
 ### Soundboard
 
 Mets tes `.mp3`, `.wav` ou `.ogg` (par exemple tes clips TrollBoard) dans le dossier `sounds`,
-puis clique sur Actualiser dans l'onglet 🔊.
+puis clique sur Actualiser dans la page **Soundboard**.
 - **Clic** : le son part dans le micro virtuel, donc tes potes l'entendent en vocal, mélangé à ta voix.
 - **Clic droit** : choisir un raccourci pour ce son (ex. `ctrl+1`).
 - Le soundboard marche quand la voix est démarrée.
@@ -119,8 +127,8 @@ Elle ne s'affiche au-dessus de Fortnite qu'en mode **plein écran fenêtré**. E
 |---|---|
 | Hauteur | Demi-tons. Homme → voix de femme : +8 à +12. Femme → homme : −8 à −12. |
 | Ressemblance (index) | Plus c'est haut, plus tu sonnes comme la voix cible, mais l'articulation devient moins nette. 40 à 70 % en général. |
-| Volume du modèle | Bas = suit le volume de ta voix (plus naturel). |
-| Seuil silence | Coupe le bruit de fond (clavier, ventilo). Monte-le si la voix IA « parle toute seule ». |
+| Dynamique du modèle | Bas = suit le volume de ta voix (plus stable). 30 % est un bon départ. |
+| Seuil silence | Coupe le bruit de fond (clavier, ventilo). Vers -50 dB en général. Trop haut, il coupe ta voix quand tu parles doucement. |
 | Formant | Change le timbre (voix plus enfantine ou plus grosse). |
 | Détection de la voix | `rmvpe` = meilleure qualité, `fcpe` = plus léger. |
 | Taille de bloc / Contexte | Réglés par « Optimiser ». Si la charge dépasse 90 %, augmente la taille de bloc. |
@@ -134,7 +142,7 @@ Pour gagner encore : API audio *Windows WASAPI* et *WASAPI exclusif*. Avec ce mo
 
 ## 4. Créer une voix dans VoxShift
 
-Onglet **✨ Créer une voix** :
+Page **Entraînement** :
 
 1. Donne un nom, choisis l'application à capter (Brave, Firefox, Discord…) et clique sur **Enregistrer**.
    Seul le son de cette application est pris. Dans un navigateur, **tous les onglets** sont captés :

@@ -187,6 +187,28 @@ assert e.NoiseProfile(SR).get() is None
 loud = e.NoiseProfile(SR)
 loud.add(np.full(2 * SR, 0.1, "f"))
 assert loud.get() is None, "de la voix ne sert jamais de modèle de bruit"
+loud.add(np.full(2 * SR, 0.001, "f"))
+assert loud.get() is not None and loud.level > 0
+loud.chunks.clear()
+assert loud.get() is None and loud.level == 0, "un ancien niveau de bruit ne ferme plus la voix"
+for ms in (60, 80, 150, 200):                # blocs qui ne tombent pas juste sur 100 ms
+    p, size = e.NoiseProfile(SR), SR * ms // 1000
+    quiet = hum[:3 * SR].astype("f")
+    for i in range(0, len(quiet) - size + 1, size):
+        p.add(quiet[i:i + size])
+    used = len(quiet) // size * size // p.n
+    assert p.get() is not None and np.array_equal(np.concatenate([c for _, c in p.chunks]), quiet[:used * p.n]), ms
+
+# couper tout : le casque se tait aussi, sans finir les blocs en attente
+v = engine()
+v.mon_ch = 2
+v._monitor_push(np.ones(v.block_frame, "f"))
+out = np.ones((480, 2), "f")
+v._monitor_callback(out, 480, None, None)
+assert out.any()
+v.panic = True
+v._monitor_callback(out, 480, None, None)
+assert not out.any() and not len(v._mon_buf)
 
 # voix coupée : le volume propre à la voix ne touche pas la vraie voix
 v = engine()
