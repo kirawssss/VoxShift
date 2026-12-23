@@ -11,6 +11,7 @@ app = m.QApplication([])
 from PySide6.QtGui import QFontDatabase
 
 for f in (
+    "SegUIVar.ttf",
     "segoeui.ttf",
     "segoeuib.ttf",
     "segmdl2.ttf",
@@ -81,6 +82,21 @@ with tempfile.TemporaryDirectory() as d:
         app.processEvents()
         w.grab().save(str(folder / "petit.png"))
         w.engine.running = False
+        w.resize(1220, 800)
+        for theme, pages in ((0, range(1, 8)), (1, (0,)), (2, (0,))):
+            w.studio.theme.setCurrentIndex(theme)
+            for page in pages:
+                w.studio.goto(page)
+                w.studio.fade.anim.stop() if w.studio.fade.anim else None
+                w.studio.fade.hide()
+                w.studio.rail.anim.stop() if w.studio.rail.anim else None
+                w.studio.rail.t = 1.0
+                app.processEvents()
+                w.studio.tick()
+                app.processEvents()
+                w.grab().save(str(folder / f"t{theme}_p{page}.png"))
+        w.studio.theme.setCurrentIndex(0)
+        w.studio.goto(0)
     w.studio.hold.setChecked(True)
     w.on_action("down")
     assert w.engine.effect_on

@@ -18,7 +18,7 @@ if (sys.stdout is None or sys.stderr is None) and "--selftest" not in sys.argv:
 from PySide6.QtCore import QObject, QPoint, Qt, QThread, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPainterPath  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog,
+    QApplication, QComboBox, QGridLayout, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -81,6 +81,7 @@ import updater  # noqa: E402
 from version import VERSION  # noqa: E402
 from studio import Studio
 from visuals import STYLE
+from glass import Glass, Root, Switch
 from voice_creator import VoiceCreator  # noqa: E402
 
 try:
@@ -99,7 +100,6 @@ PRESET_KEYS = ("pitch", "index_rate", "rms_mix_rate", "threshold", "formant")
 QSS = f"""
 * {{ font-family: 'Segoe UI', 'Inter', sans-serif; color: #e7e7f0; font-size: 13px; }}
 QWidget#root {{ background: #0d0d14; }}
-QFrame[class="card"] {{ background: #151521; border: 1px solid #23233a; border-radius: 14px; }}
 QLabel[class="h"] {{ font-size: 12px; font-weight: 700; color: #a5a5c8; letter-spacing: 1px; }}
 QLabel[class="val"] {{ color: {ACCENT2}; font-weight: 600; min-width: 50px; }}
 QLabel#title {{ font-size: 24px; font-weight: 800; }}
@@ -128,8 +128,6 @@ QPushButton#snd:hover {{ border: 1px solid {ACCENT}; background: #241f3d; }}
 QPushButton#boost {{ font-weight: 700; padding: 12px;
     background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #0e7490, stop:1 {ACCENT}); border: none; }}
 QPushButton#start:disabled, QPushButton#boost:disabled {{ background: #23233a; color: #77778c; }}
-QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a3a5a; background: #1c1c2b; }}
-QCheckBox::indicator:checked {{ background: {ACCENT}; border: 1px solid {ACCENT}; }}
 QTabWidget::pane {{ border: none; }}
 QTabBar::tab {{ background: #151521; border: 1px solid #23233a; padding: 8px 16px; margin-right: 4px;
     border-top-left-radius: 10px; border-top-right-radius: 10px; color: #8a8aa8; font-weight: 600; }}
@@ -231,7 +229,7 @@ class Bridge(QObject):
 
 
 # --------------------------------------------------------------- fenêtre
-class Main(QWidget):
+class Main(Root):
     def __init__(self):
         super().__init__()
         self.setObjectName("root")
@@ -295,13 +293,12 @@ class Main(QWidget):
 
     # ================================================================ UI
     def card(self, title):
-        f = QFrame()
-        f.setProperty("class", "card")
+        f = Glass()
         lay = QVBoxLayout(f)
-        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setContentsMargins(20, 16, 20, 18)
         lay.setSpacing(10)
         if title:
-            h = QLabel(title.upper())
+            h = QLabel(title)
             h.setProperty("class", "h")
             lay.addWidget(h)
         return f, lay
@@ -370,11 +367,11 @@ class Main(QWidget):
             hk.addWidget(w, r, 1)
         cl.addLayout(hk)
 
-        self.c_mon = QCheckBox("M'entendre dans le casque")
+        self.c_mon = Switch("M'entendre dans le casque")
         self.c_mon.toggled.connect(self.engine.set_monitor)
         cl.addWidget(self.c_mon)
         orow = QHBoxLayout()
-        self.c_ov = QCheckBox("Overlay")
+        self.c_ov = Switch("Overlay")
         self.c_ov.toggled.connect(self.update_overlay)
         self.ov_pos = QComboBox()
         self.ov_pos.addItems(["haut-gauche", "haut-droite", "bas-gauche", "bas-droite"])
@@ -422,7 +419,7 @@ class Main(QWidget):
         self.level_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         g4.addWidget(self.level_lbl, 1, 2)
         dl.addLayout(g4)
-        self.c_aec = QCheckBox("Anti-écho casque (bêta) · redémarre la voix")
+        self.c_aec = Switch("Anti-écho casque (bêta) · redémarre la voix")
         self.c_aec.setToolTip("Utilise le son de la sortie Windows par défaut en mémoire, sans fichier. "
                               "Choisis le même casque dans Windows et Discord.")
         dl.addWidget(self.c_aec)
@@ -473,7 +470,7 @@ class Main(QWidget):
         self.s_svol = self.slider(g, 0, "Volume des sons", 0, 100, 0.7,
                                   lambda x: f"{int(round(x * 100))}%", self.engine.set_sound_volume, 0.01)
         cl.addLayout(g)
-        self.c_smon = QCheckBox("Entendre les sons dans mon casque")
+        self.c_smon = Switch("Entendre les sons dans mon casque")
         self.c_smon.setChecked(True)
         self.c_smon.toggled.connect(lambda on: setattr(self.engine.s, "sound_to_monitor", on))
         cl.addWidget(self.c_smon)
@@ -526,9 +523,9 @@ class Main(QWidget):
         self.s_extra = self.slider(g3, 2, "Contexte", 5, 50, 2.0, lambda x: f"{x:.1f} s", lambda x: None, 0.1)
         al.addLayout(g3)
         chk = QHBoxLayout()
-        self.c_nin = QCheckBox("Anti-bruit micro")
-        self.c_nout = QCheckBox("Anti-bruit sortie")
-        self.c_excl = QCheckBox("WASAPI exclusif")
+        self.c_nin = Switch("Anti-bruit micro")
+        self.c_nout = Switch("Anti-bruit sortie")
+        self.c_excl = Switch("WASAPI exclusif")
         for c in (self.c_nin, self.c_nout, self.c_excl):
             chk.addWidget(c)
         al.addLayout(chk)
@@ -538,7 +535,7 @@ class Main(QWidget):
 
         uc, ul = self.card("Mises à jour")
         urow = QHBoxLayout()
-        self.c_upd = QCheckBox("Mettre à jour automatiquement")
+        self.c_upd = Switch("Mettre à jour automatiquement")
         self.c_upd.setChecked(True)
         urow.addWidget(self.c_upd, 1)
         self.chk_btn = QPushButton("Vérifier maintenant")

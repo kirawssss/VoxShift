@@ -21,6 +21,8 @@ __pycache__/
 /training/checkpoints/
 !.gitkeep
 !/assets/voxshift.ico
+!/assets/chevron.png
+!/assets/chevron_up.png
 /voice_backups/
 /.export-*/
 /.cache/

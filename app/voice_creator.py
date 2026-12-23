@@ -11,13 +11,14 @@ import soundfile as sf
 import torch
 from PySide6.QtCore import QFileInfo, QProcess, QProcessEnvironment, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFileIconProvider, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QComboBox, QFileDialog, QFileIconProvider, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
 import audio_import
 import capture
 import engine as eng
+from glass import Switch
 
 RECORDINGS_DIR = eng.ROOT / "training" / "recordings"
 CHECKPOINTS_DIR = eng.ROOT / "training" / "checkpoints"
@@ -142,14 +143,14 @@ class VoiceCreator(QWidget):
         self.quality.currentIndexChanged.connect(self.update_state)
         q.addWidget(self.quality, 1)
         tl.addLayout(q)
-        self.smart = QCheckBox("Validation tous les 500 pas · meilleur modèle et arrêt anticipé")
+        self.smart = Switch("Validation tous les 500 pas · meilleur modèle et arrêt anticipé")
         self.smart.setChecked(True)
-        self.clean = QCheckBox("Réduire le bruit de fond avant analyse")
-        self.cache = QCheckBox("Réutiliser les analyses HuBERT et RMVPE sur ce PC")
+        self.clean = Switch("Réduire le bruit de fond avant analyse")
+        self.cache = Switch("Réutiliser les analyses HuBERT et RMVPE sur ce PC")
         self.cache.setChecked(True)
         for option in (self.smart,self.clean,self.cache):
             tl.addWidget(option)
-        self.consent = QCheckBox("C'est ma voix, ou la personne est d'accord")
+        self.consent = Switch("C'est ma voix, ou la personne est d'accord")
         self.name.textChanged.connect(lambda _:self.consent.setChecked(False))
         self.consent.toggled.connect(self.update_state)
         tl.addWidget(self.consent)

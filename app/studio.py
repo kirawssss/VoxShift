@@ -16,14 +16,12 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QComboBox,
     QSpinBox,
-    QFrame,
     QVBoxLayout,
     QHBoxLayout,
     QStackedWidget,
     QPushButton,
     QScrollArea,
     QListView,
-    QCheckBox,
     QFileDialog,
     QInputDialog,
     QMenu,
@@ -36,6 +34,8 @@ import sounddevice as sd
 import soundfile as sf
 
 import engine as eng
+import glass
+from glass import Glass, PageFade, Rail, Switch
 from visuals import Tile, Wave, Wheel, logo, icon
 from voice_creator import clean_name, RECORDINGS_DIR, CHECKPOINTS_DIR
 from version import VERSION
@@ -53,7 +53,7 @@ def button(text, fn, name=None):
 
 
 def check(text, default=False):
-    b = QCheckBox(text)
+    b = Switch(text)
     b.setChecked(bool(default))
     return b
 
@@ -83,6 +83,18 @@ def label(text, name):
     w = QLabel(text)
     w.setObjectName(name)
     return w
+
+
+ABOUT = (
+    "Choisis la voix que les autres entendront.",
+    "Ton micro, ta sortie et les réglages de la voix.",
+    "Lance des sons pendant que tu parles.",
+    "Protège ta vraie voix et associe une voix à chaque jeu.",
+    "Crée une voix à partir d’enregistrements ou de fichiers.",
+    "Convertis, sépare et mélange des fichiers audio.",
+    "Trouve le meilleur équilibre entre délai et stabilité.",
+    "Change de voix depuis ton téléphone.",
+)
 
 
 class History(QWidget):
@@ -133,31 +145,36 @@ class Studio:
 
     def build(self, audio_page, sounds, perf, controls):
         w = self.w
-        outer = QVBoxLayout(w)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        main = QHBoxLayout()
+        main = QHBoxLayout(w)
+        main.setContentsMargins(12, 12, 0, 12)
         main.setSpacing(0)
-        outer.addLayout(main, 1)
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(205)
+        rail = self.rail = Rail()
+        rail.setFixedWidth(214)
         main.addWidget(rail)
         side = QVBoxLayout(rail)
-        side.setContentsMargins(14, 22, 14, 20)
-        side.setSpacing(5)
+        side.setContentsMargins(12, 16, 12, 12)
+        side.setSpacing(3)
         symbol = QLabel()
         symbol.setPixmap(logo())
-        side.addLayout(row(symbol, label("Vox<span style='color:#aa8fff'>Shift</span>", "brand"), None))
+        symbol.setContentsMargins(6, 0, 0, 0)
+        side.addLayout(row(symbol, label("VoxShift", "brand"), None))
         center, col = column()
-        col.setContentsMargins(27, 22, 27, 12)
+        col.setContentsMargins(24, 8, 24, 0)
         main.addWidget(center, 1)
         self.heading = label("Mes voix", "heading")
         self.theme = QComboBox()
         self.theme.addItems(["Iris", "Océan", "Ambre"])
         self.theme.currentIndexChanged.connect(self.theme_changed)
-        col.addLayout(row(self.heading, None, w.upd_btn, self.theme, button("Réduire", self.minimize)))
+        self.about = label("", "sub")
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(self.heading)
+        titles.addWidget(self.about)
+        head = row(None, w.upd_btn, self.theme, button("Réduire", self.minimize))
+        head.insertLayout(0, titles)
+        col.addLayout(head)
         self.stack = QStackedWidget()
+        self.fade = PageFade(self.stack)
         col.addWidget(self.stack, 1)
         self.hold = check("Maintenir pour transformer", self.cfg.get("hold", False))
         self.key = QLineEdit(self.cfg.get("key", "f6"))
@@ -201,9 +218,8 @@ class Studio:
             ]
         ):
             if i in (0, 4, 6):
-                side.addSpacing(17)
-                side.addWidget(label("   " + {0: "STUDIO", 4: "CRÉATION", 6: "SYSTÈME"}[i], "caption"))
-                side.addSpacing(3)
+                side.addSpacing(9)
+                side.addWidget(label("   " + {0: "Studio", 4: "Création", 6: "Système"}[i], "caption"))
             b = button("  " + name, lambda i=i: self.goto(i), "nav")
             b.setIcon(icon(code))
             b.setIconSize(QSize(21, 21))
@@ -219,20 +235,24 @@ class Studio:
             else:
                 self.stack.addWidget(page)
         side.addStretch()
-        side.addWidget(w.sub(eng.gpu_name().replace("NVIDIA GeForce ", "")))
-        side.addWidget(w.sub("Version " + VERSION))
+        self.now = Glass()
+        self.now.radius = 16
+        now = QVBoxLayout(self.now)
+        now.setContentsMargins(14, 10, 14, 11)
+        now.setSpacing(1)
+        self.mini = label("Aucune voix", "mini")
+        now.addWidget(label("Voix choisie", "caption"))
+        now.addWidget(self.mini)
+        now.addLayout(row(w.lat_lbl, None, w.lat_big))
+        self.now.setToolTip(f"{eng.gpu_name()}  ·  VoxShift {VERSION}")
+        side.addWidget(self.now)
         self.goto(0)
         w.status.setMaximumHeight(35)
         col.addWidget(w.status)
-        dock = QFrame()
-        dock.setObjectName("dock")
+        dock = Glass()
         bottom = QHBoxLayout(dock)
-        bottom.setContentsMargins(23, 14, 25, 14)
-        bottom.setSpacing(15)
-        self.mini = label("Aucune voix", "brand")
-        self.mini.setStyleSheet("font-size:15px;")
-        self.mini.setFixedWidth(155)
-        bottom.addWidget(self.mini)
+        bottom.setContentsMargins(12, 11, 12, 11)
+        bottom.setSpacing(9)
         bottom.addWidget(w.fx_btn)
         self.panic_btn = QPushButton("Couper tout")
         self.panic_btn.setObjectName("panic")
@@ -242,10 +262,8 @@ class Studio:
         bottom.addWidget(self.panic_btn)
         bottom.addWidget(w.test_btn)
         bottom.addStretch()
-        bottom.addWidget(w.lat_lbl)
-        bottom.addWidget(w.lat_big)
         bottom.addWidget(w.start_btn)
-        outer.addWidget(dock)
+        col.addWidget(dock)
         self.tray = QSystemTrayIcon(QIcon(str(eng.ROOT / "assets/voxshift.ico")), w)
         self.menu = QMenu(w)
         self.menu.addAction("Afficher VoxShift", self.restore)
@@ -303,7 +321,10 @@ class Studio:
 
     def goto(self, i):
         self.heading.setText(self.pages[i])
-        self.stack.setCurrentIndex(i)
+        self.about.setText(ABOUT[i])
+        self.rail.select(self.nav[i])
+        if i != self.stack.currentIndex():
+            self.fade.start(lambda: self.stack.setCurrentIndex(i))
         for k, b in enumerate(self.nav):
             b.setChecked(k == i)
 
@@ -363,7 +384,7 @@ class Studio:
         v.setResizeMode(QListView.Adjust)
         v.setWrapping(True)
         v.setMouseTracking(True)
-        v.setGridSize(QSize(210, 133))
+        v.setGridSize(QSize(210, 146))
         v.setUniformItemSizes(True)
         v.setVerticalScrollMode(QListView.ScrollPerPixel)
         v.setObjectName("voices")
@@ -390,9 +411,12 @@ class Studio:
     def tick(self):
         w = self.w
         v = w.voice_list
+        low = w.height() < 740
+        self.about.setVisible(not low)
         if self.stack.currentIndex() == 0:
             width = v.viewport().width()
-            size = QSize(max(155, (width - 12) // max(1, width // 210) - 1), 133)
+            size = QSize(max(155, (width - 12) // max(1, width // 210) - 1), 146)
+            self.wave.setFixedHeight(122 if low else 158)
             if v.gridSize() != size:
                 v.setGridSize(size)
             if w.engine.running:
@@ -434,7 +458,7 @@ class Studio:
 
     def selected(self, m):
         title = m.name if m else "Aucune voix"
-        self.mini.setText(self.mini.fontMetrics().elidedText(title, Qt.ElideRight, 153))
+        self.mini.setText(self.mini.fontMetrics().elidedText(title, Qt.ElideRight, 158))
         self.wave.update()
 
     def refresh(self):
@@ -460,7 +484,7 @@ class Studio:
             )
             v.setRowHidden(i, not show)
             n += int(show)
-        self.count.setText(f"{n:02} VOIX")
+        self.count.setText(f"{n} voix")
         self.empty.setText(
             ""
             if n
@@ -521,17 +545,13 @@ class Studio:
         self.popup.show()
 
     def theme_changed(self, i):
-        self.accent, muted, deep = [
-            ("#9e80ff", "#8262e4", "#312955"),
-            ("#47d4d7", "#177b87", "#133b46"),
-            ("#f5b765", "#a75924", "#492f21"),
-        ][i]
+        glass.theme = i
+        self.accent, start, end, _ = glass.THEMES[i]
         css = self.base_css
-        for c in ("#825cec", "#7654da", "#8b5cf6", "#8965ff"):
-            css = css.replace(c, muted)
-        css = css.replace("#312955", deep).replace("#d9ceff", self.accent)
+        for old, new in (("#825cec", start), ("#8b5cf6", start), ("#6440c8", end), ("#a48bff", self.accent)):
+            css = css.replace(old, new)
         QApplication.instance().setStyleSheet(css)
-        self.w.voice_list.viewport().update()
+        self.w.update()
 
     def gaming(self, controls):
         w = self.w
