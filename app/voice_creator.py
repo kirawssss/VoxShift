@@ -11,10 +11,11 @@ import soundfile as sf
 import torch
 from PySide6.QtCore import QFileInfo, QProcess, QProcessEnvironment, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileIconProvider, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QFileDialog, QFileIconProvider, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
+import audio_import
 import capture
 import engine as eng
 
@@ -71,6 +72,8 @@ class VoiceCreator(QWidget):
         self._error = ""
         self._finished_name = ""
         self._cancelled = self._paused = False
+        self.importing = False
+        self.setAcceptDrops(True)
         self.build()
         self.refresh_windows()
         self.update_state()
@@ -83,7 +86,7 @@ class VoiceCreator(QWidget):
         lay.setSpacing(12)
         main = self.main
 
-        rc, rl = main.card("1. Enregistrer la voix")
+        rc, rl = main.card("1. Enregistrer ou importer la voix")
         g = QGridLayout()
         g.setColumnStretch(1, 1)
         g.addWidget(QLabel("Nom de la voix"), 0, 0)
@@ -112,12 +115,19 @@ class VoiceCreator(QWidget):
         self.rec_btn = QPushButton("⏺  Enregistrer")
         self.rec_btn.clicked.connect(self.toggle_record)
         row.addWidget(self.rec_btn, 1)
+        self.import_btn = QPushButton("📥  Importer des fichiers")
+        self.import_btn.setToolTip("Un ou plusieurs fichiers audio ou vidéo que tu as déjà. "
+                                   "Tu peux aussi les glisser ici. Les originaux ne sont pas modifiés.")
+        self.import_btn.clicked.connect(self.choose_files)
+        row.addWidget(self.import_btn, 1)
         self.dir_btn = QPushButton("📂 Enregistrements")
         self.dir_btn.clicked.connect(self.open_recordings)
         row.addWidget(self.dir_btn)
         rl.addLayout(row)
         self.rec_info = main.sub("")
         rl.addWidget(self.rec_info)
+        rl.addWidget(main.sub("Tu as déjà des fichiers (mp3, wav, m4a, vidéo…) ? Importe-les, ou glisse-les sur cette page : "
+                              "pas besoin de refaire un enregistrement."))
         rl.addWidget(main.sub("Dans un navigateur, tous les onglets sont captés : garde un seul onglet avec du son. "
                               "Il faut une seule personne qui parle, sans musique. Vise 10 min ou plus, "
                               "en une ou plusieurs prises."))
@@ -179,11 +189,12 @@ class VoiceCreator(QWidget):
     def update_state(self, *_):
         name = clean_name(self.name.text())
         secs = recorded_seconds(name) if not self.recording else 0
-        free = not self.recording and not self.training
+        free = not self.recording and not self.training and not self.importing
         self.name.setEnabled(free)
         self.app_cb.setEnabled(not self.recording)
         self.refresh_btn.setEnabled(not self.recording)
-        self.rec_btn.setEnabled(self.recording or (bool(name) and not self.training))
+        self.rec_btn.setEnabled(self.recording or (bool(name) and free))
+        self.import_btn.setEnabled(free and bool(name) and not self.importing)
         self.rec_btn.setText("■  Arrêter l'enregistrement" if self.recording else "⏺  Enregistrer")
         self.quality.setEnabled(free)
         for option in (self.smart,self.clean,self.cache):
@@ -236,6 +247,62 @@ class VoiceCreator(QWidget):
         d = RECORDINGS_DIR / clean_name(self.name.text())
         d.mkdir(parents=True, exist_ok=True)
         self.main.open_dir(d)
+
+    # ============================================================ import
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        e.acceptProposedAction()
+        self.import_files([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
+
+    def choose_files(self):
+        kinds = " ".join(f"*{x}" for x in sorted(audio_import.SUPPORTED))
+        files, _ = QFileDialog.getOpenFileNames(self, "Choisis un ou plusieurs fichiers", "",
+                                                f"Audio et vidéo ({kinds})")
+        self.import_files(files)
+
+    def import_files(self, paths):
+        name, main = clean_name(self.name.text()), self.main
+        if not paths:
+            return
+        if not name:
+            self.rec_info.setText("Donne d'abord un nom à la voix, puis importe tes fichiers.")
+            self.name.setFocus()
+            return
+        if self.recording or self.training or self.importing or main.busy():
+            self.rec_info.setText("Attends la fin de l'opération en cours, puis réessaie.")
+            return
+        files, ignored = audio_import.collect(paths)
+        if not files:
+            self.rec_info.setText("Aucun fichier audio ou vidéo reconnu.")
+            return
+        self.importing = True
+        self.update_state()
+
+        def finish(text):
+            self.importing = False
+            self.update_state()
+            self.rec_info.setText(text)
+
+        def done(result):
+            added, again, failed, seconds = result
+            parts = [f"✓ {added} fichier{'s' * (added > 1)} importé{'s' * (added > 1)} ({duration(seconds)})."] \
+                if added else ["Aucun nouveau fichier importé."]
+            if again:
+                parts.append(f"{again} déjà présent{'s' * (again > 1)}.")
+            if ignored:
+                parts.append(f"{ignored} ignoré{'s' * (ignored > 1)} (pas de l'audio).")
+            if failed:
+                parts.append("Refusé : " + ", ".join(f"{n} ({why})" for n, why in failed[:3])
+                             + (f" et {len(failed) - 3} autres" if len(failed) > 3 else "") + ".")
+            parts.append(f"Total pour « {name} » : {duration(recorded_seconds(name))}.")
+            finish(" ".join(parts))
+
+        main.launch(lambda w: audio_import.import_files(files, RECORDINGS_DIR / name, w.progress.emit),
+                    done, lambda _: finish("L'import a échoué."),
+                    lambda i, n, text: self.rec_info.setText(f"{text} ({i + 1}/{n})…"))
 
     # ==================================================== enregistrement
     def toggle_record(self):

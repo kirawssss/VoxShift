@@ -39,6 +39,7 @@ import engine as eng
 from visuals import Tile, Wave, Wheel, logo, icon
 from voice_creator import clean_name, RECORDINGS_DIR, CHECKPOINTS_DIR
 from version import VERSION
+from audio_import import NATIVE
 import studio_audio as audio
 
 
@@ -785,7 +786,7 @@ class Studio:
         if not ref:
             folder = RECORDINGS_DIR / self.test_voice
             if folder.exists():
-                ref = next(folder.glob("*.wav"), None)
+                ref = next((f for f in sorted(folder.iterdir()) if f.suffix.lower() in NATIVE), None)
 
         def work(_):
             src = audio.profile(raw, sr)
@@ -1017,7 +1018,6 @@ class Studio:
         g.addWidget(self.score)
         g.addLayout(
             row(
-                button("Importer des prises", self.import_takes),
                 button("Analyser les prises", self.audit),
                 button("Écouter la validation", self.preview),
                 None,
@@ -1049,27 +1049,6 @@ class Studio:
         l.addWidget(box)
         l.addStretch()
         return page
-
-    def import_takes(self):
-        if not self.available():
-            return
-        name = clean_name(self.w.creator.name.text())
-        if not name:
-            self.w.status.setText("Donne un nom à la voix.")
-            return
-        files, _ = QFileDialog.getOpenFileNames(
-            self.w, "Enregistrements", "", "Audio (*.mp3 *.wav *.ogg *.flac)"
-        )
-        folder = RECORDINGS_DIR / name
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            for f in files:
-                dest = folder / Path(f).name
-                if not dest.exists():
-                    shutil.copy2(f, dest)
-        except OSError as exc:
-            self.w.status.setText(str(exc))
-        self.w.creator.update_state()
 
     def audit(self):
         w = self.w

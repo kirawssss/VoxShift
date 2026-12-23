@@ -140,7 +140,9 @@ Onglet **✨ Créer une voix** :
    Seul le son de cette application est pris. Dans un navigateur, **tous les onglets** sont captés :
    garde un seul onglet avec du son.
 2. Enregistre 10 min ou plus d'une seule personne, sans musique, en une ou plusieurs prises.
-   Tu peux aussi déposer tes propres fichiers audio dans le dossier « Enregistrements », ou y supprimer une prise ratée.
+   **Tu as déjà des fichiers ?** Clique sur **Importer des fichiers** (plusieurs à la fois possible) ou glisse-les sur la page :
+   mp3, wav, flac, ogg, m4a, aac, wma, opus, ou le son d'une vidéo mp4, mkv, webm, mov, avi. Les originaux ne sont pas modifiés.
+   Le bouton « Enregistrements » ouvre le dossier, pour supprimer une prise ratée.
 3. Coche l'accord, choisis la qualité et clique sur **Créer la voix**. La durée dépend du GPU, du lot et de la longueur des extraits. Ferme tes jeux pendant ce temps.
    La première fois, le modèle de départ est téléchargé.
 4. La voix apparaît dans ta liste, prête à l'emploi.
